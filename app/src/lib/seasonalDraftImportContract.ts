@@ -99,6 +99,7 @@ export interface SeasonalDraftImportWarning {
 }
 
 export interface SeasonalDraftImportStageInput {
+  importMode?: 'partial';
   requestId: string;
   checksum: string;
   seasonId: string | null;
@@ -148,6 +149,8 @@ export interface SeasonalDraftImportResponse {
 }
 
 export interface SeasonalDraftImportPreviewResult {
+  salReport?: string;
+  partial?: boolean;
   batchId: string;
   requestId: string;
   seasonId: string;
@@ -194,6 +197,8 @@ export interface SeasonalDraftImportPreviewPage {
 }
 
 export interface SeasonalDraftImportRecoveryReceipt {
+  salReport?: string;
+  partial?: boolean;
   contractVersion: 4;
   pipeline: 'seasonal_draft_v1';
   ownerUserId: string;
@@ -302,6 +307,8 @@ export function draftImportResponseToPreview(
     expectedEpoch: string | null;
     expectedRevision: string | null;
     sourceRowCount?: number;
+    salReport?: string;
+    partial?: boolean;
   },
 ): SeasonalDraftImportPreviewResult {
   const counts: SeasonalDraftImportCounts = {
@@ -343,7 +350,11 @@ export function draftImportResponseToPreview(
     };
   });
   const status = (response.status || 'validated') as SeasonalDraftImportPreviewResult['status'];
+  if (fallback.partial && response.preview?.strategy !== 'partial') {
+    throw new Error('Máy chủ chưa hỗ trợ nhập một phần an toàn. Chưa áp dụng dữ liệu.');
+  }
   return {
+    ...(fallback.salReport ? { salReport: fallback.salReport, partial: Boolean(fallback.partial) } : {}),
     batchId: response.batchId,
     requestId: response.requestId || fallback.requestId,
     seasonId: response.seasonId,
@@ -370,6 +381,7 @@ export function buildSeasonalDraftImportRecoveryReceipt(
 ): SeasonalDraftImportRecoveryReceipt {
   const resolvedOwner = ownerUserId.trim() || getSynchronousOperatorUserId() || '';
   return {
+    ...(preview.salReport ? { salReport: preview.salReport, partial: Boolean(preview.partial) } : {}),
     contractVersion: 4,
     pipeline: 'seasonal_draft_v1',
     ownerUserId: resolvedOwner,
@@ -439,8 +451,10 @@ export function isSeasonalDraftImportRecoveryReceipt(
   const receipt = value as Record<string, unknown>;
   const keys = Object.keys(receipt);
   if (
-    keys.length !== NATIVE_RECEIPT_FIELDS.length
-    || keys.some((key) => !NATIVE_RECEIPT_FIELDS.includes(key as never))
+    NATIVE_RECEIPT_FIELDS.some((key) => !Object.hasOwn(receipt, key))
+    || keys.some((key) => key !== 'salReport' && key !== 'partial' && !NATIVE_RECEIPT_FIELDS.includes(key as never))
+    || ('salReport' in receipt && typeof receipt.salReport !== 'string')
+    || ('partial' in receipt && typeof receipt.partial !== 'boolean')
   ) {
     return false;
   }

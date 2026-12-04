@@ -190,6 +190,7 @@ export default function SeasonalImportPreviewDialog({
         </header>
 
         <div className="max-h-[70vh] space-y-5 overflow-y-auto px-5 py-4">
+          {result.salReport && <details><summary className="cursor-pointer text-sm font-semibold">Dòng SAL hợp lệ, bị bỏ và đã gộp</summary><p className="whitespace-pre-wrap text-sm">{result.salReport}</p></details>}
           {/* Stale Warning Notice */}
           {isStale && (
             <div className="rounded-lg border border-error/40 bg-error-container/40 p-4 text-sm text-error">
@@ -226,12 +227,14 @@ export default function SeasonalImportPreviewDialog({
           <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-950 dark:text-amber-100">
             <div className="flex items-center gap-2 font-semibold text-amber-900 dark:text-amber-200">
               <span className="material-symbols-outlined text-[18px]">warning</span>
-              Nhập toàn bộ lịch mùa vào bản nháp Planning
+              {result.partial ? 'Nhập một phần vào bản nháp Planning' : 'Nhập toàn bộ lịch mùa vào bản nháp Planning'}
             </div>
             <p className="mt-1.5 leading-relaxed text-on-surface">
-              Tệp Excel đại diện cho <strong>toàn bộ lịch bay của mùa {result.seasonCode}</strong>.
-              Mọi chuyến bay trong bản nháp mùa hiện tại không có trong tệp (bao gồm cả các chuyến thêm thủ công)
-              sẽ bị loại bỏ khỏi bản nháp. Các điều chỉnh tài nguyên phù hợp sẽ được giữ lại.
+              {result.partial ? 'Chỉ thêm hoặc cập nhật các chuyến hợp lệ. Các chuyến ngoài phần nhập được giữ nguyên.' : <>
+                Tệp Excel đại diện cho <strong>toàn bộ lịch bay của mùa {result.seasonCode}</strong>.
+                Mọi chuyến bay trong bản nháp mùa hiện tại không có trong tệp (bao gồm cả các chuyến thêm thủ công)
+                sẽ bị loại bỏ khỏi bản nháp. Các điều chỉnh tài nguyên phù hợp sẽ được giữ lại.
+              </>}
             </p>
             <p className="mt-2 text-xs font-medium text-amber-800 dark:text-amber-300">
               Các chỉnh sửa bản nháp chưa công bố có thể bị thay thế. Hệ thống phiên bản lịch sử chỉ áp dụng và phục hồi các bản đã Công bố (Publish) sang Vận hành.
@@ -418,7 +421,7 @@ export default function SeasonalImportPreviewDialog({
           <div className="space-y-2 rounded-lg border border-outline-variant bg-surface-container-low p-4">
             <label className="block">
               <span className="text-sm font-semibold text-on-surface">
-                Xác nhận mã mùa ({result.seasonCode}) để áp dụng nhập toàn bộ mùa vào bản nháp:
+                Xác nhận mã mùa ({result.seasonCode}) để áp dụng vào bản nháp:
               </span>
               <input
                 type="text"

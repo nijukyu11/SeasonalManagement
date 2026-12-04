@@ -4,6 +4,7 @@ import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import * as XLSX from 'xlsx';
 import { parseSeasonalSchedule, enrichRows } from '@/lib/parser';
+import { parseSeasonalSal } from '@/lib/seasonalSalImport';
 import {
   findSeasonByCode,
   getSeasons,
@@ -2396,6 +2397,7 @@ export default function HomePage() {
     setDraftSaveState(createInitialDraftSaveState(draftData.revision));
     setCanonicalReloadError(null);
 
+    const salReport = pendingImportAttemptRef.current?.salReport;
     // Clear receipt ONLY AFTER successful authoritative refresh!
     clearSeasonalDraftImportRecoveryReceipt(typeof window !== 'undefined' ? window.localStorage : null, { ownerUserId: currentOperatorUserIdRef.current });
     setPendingImportAttempt(null);
@@ -2405,7 +2407,7 @@ export default function HomePage() {
     const sourceRowCount = response.result?.counts?.sourceRowCount ?? fallbackSourceRowCount;
     void showAlert({
       title: 'Nhập kế hoạch thành công',
-      message: `Đã nạp thành công ${sourceRowCount} dòng vào bản nháp mùa ${seasonCode}. Dữ liệu đã sẵn sàng để kiểm tra và Công bố (Publish) sang Vận hành.`,
+      message: salReport ? `Đã nhập vào bản nháp mùa ${seasonCode}.\n${salReport}` : `Đã nạp thành công ${sourceRowCount} dòng vào bản nháp mùa ${seasonCode}. Dữ liệu đã sẵn sàng để kiểm tra và Công bố (Publish) sang Vận hành.`,
     });
   }, [activeSeason, applySeasonData, currentSeasonalWindowKey, setActiveSeason, setDraftState, setPendingCommittedImport, setPendingImportAttempt, showAlert]);
 
@@ -2563,6 +2565,7 @@ export default function HomePage() {
     attemptedImport: SeasonalDraftImportStageInput,
     operation: SeasonalFileActionOperation,
     operatorSessionEpoch: number,
+    salReport?: string,
   ) => {
     const stageInvalidation = validateSeasonalFileAction(operation);
     if (stageInvalidation) {
@@ -2571,13 +2574,13 @@ export default function HomePage() {
     }
     setImportPreviewState({ kind: 'staging' });
     setUploadProgress(buildImportProgress(
-      'Đang chuẩn bị nhập toàn bộ lịch mùa',
+      attemptedImport.importMode === 'partial' ? 'Đang chuẩn bị nhập một phần lịch mùa' : 'Đang chuẩn bị nhập toàn bộ lịch mùa',
       55,
       `${attemptedImport.sourceRows.length} dòng nguồn`,
     ));
     const stageRes = await stageSeasonalDraftImportV1(attemptedImport);
     if (!isOperatorSessionEpochCurrent(operatorSessionEpoch)) return;
-    const preview = draftImportResponseToPreview(stageRes, attemptedImport);
+    const preview = draftImportResponseToPreview(stageRes, { ...attemptedImport, salReport, partial: attemptedImport.importMode === 'partial' });
     const receipt = buildSeasonalDraftImportRecoveryReceipt(preview, currentOperatorUserIdRef.current);
     persistSeasonalDraftImportRecoveryReceipt(typeof window !== 'undefined' ? window.localStorage : null, receipt);
     setPendingImportAttempt(receipt);
@@ -2638,7 +2641,24 @@ export default function HomePage() {
       setUploadProgress(buildImportProgress('Đang đọc tệp', 5));
       const buffer = await file.arrayBuffer();
       const workbook = XLSX.read(buffer, { type: 'array' });
-      const { seasonCode, rows: parsedRows, issues } = parseSeasonalSchedule(workbook);
+      const sal = parseSeasonalSal(workbook);
+      const parsed = sal ? { seasonCode: '', rows: sal.rows, issues: [] } : parseSeasonalSchedule(workbook);
+      let seasonCode = parsed.seasonCode;
+      const { rows: parsedRows, issues } = parsed;
+      let salReport: string | undefined;
+      if (sal) {
+        const accepted = sal.sourceCount - sal.skipped.length - sal.merged.length;
+        salReport = [`${accepted}/${sal.sourceCount} dòng hợp lệ · ${sal.skipped.length} bị bỏ · ${sal.merged.length} đã gộp`, ...sal.skipped, ...sal.merged].join('\n');
+        if (!accepted) { void showAlert({ title: 'Không có dòng SAL hợp lệ', message: salReport, tone: 'warning' }); return; }
+        const suggested = Object.keys(sal.seasons).sort((a,b) => sal.seasons[b]-sal.seasons[a]);
+        const options = [...new Set([...suggested, ...seasons.map(s => s.seasonCode).filter(Boolean)])];
+        const selected = await showChoice({ title: 'Chọn mùa nhập SAL',
+          message: `${sal.dateFrom} đến ${sal.dateTo} (giờ Việt Nam)\n${suggested.map(s => `${s}: ${sal.seasons[s]} lượt bay`).join(' · ')}\nToàn bộ dòng hợp lệ sẽ được nhập vào mùa bạn chọn.`,
+          choices: [...options.map(s => ({ value:s, label:s===suggested[0] ? `${s} (đề xuất)` : s })), { value:'',label:'Hủy' }],
+        });
+        if (!selected || !isOperatorSessionEpochCurrent(operatorSessionEpoch)) return;
+        seasonCode = selected;
+      }
 
       if (issues.length > 0) {
         const visibleIssues = issues.slice(0, 10).map((issue) => issue.message);
@@ -2708,7 +2728,8 @@ export default function HomePage() {
         sourceRows: parsedRows,
       });
       if (!isOperatorSessionEpochCurrent(operatorSessionEpoch)) return;
-      await stagePreparedSeasonalImport(attemptedImport, operation, operatorSessionEpoch);
+      if (sal?.skipped.length) attemptedImport.importMode = 'partial';
+      await stagePreparedSeasonalImport(attemptedImport, operation, operatorSessionEpoch, salReport);
     } catch (err) {
       console.error('Upload error:', err);
       setImportPreviewState({ kind: 'idle' });
@@ -2727,6 +2748,7 @@ export default function HomePage() {
     stagePreparedSeasonalImport,
     showAlert,
     syncPendingCount,
+    seasons, showChoice,
   ]);
 
   const handleCancelImportPreview = useCallback(async () => {
@@ -2777,7 +2799,7 @@ export default function HomePage() {
     const operatorSessionEpoch = getOperatorSessionEpoch();
     setUploading(true);
     setImportPreviewState({ kind: 'committing', result: preview });
-    setUploadProgress(buildImportProgress('Đang áp dụng toàn bộ lịch mùa vào bản nháp', 75, preview.seasonCode));
+    setUploadProgress(buildImportProgress(preview.partial ? 'Đang áp dụng các chuyến hợp lệ vào bản nháp' : 'Đang áp dụng toàn bộ lịch mùa vào bản nháp', 75, preview.seasonCode));
     let committed = false;
     let committedResult: SeasonalDraftImportCommittedResult | null = null;
     try {

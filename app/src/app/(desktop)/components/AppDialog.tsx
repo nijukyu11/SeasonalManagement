@@ -103,7 +103,7 @@ const cardStyle: CSSProperties = {
   minWidth: 'min(320px, calc(100vw - 32px))',
   flex: '0 0 min(480px, calc(100vw - 32px))',
   maxHeight: 'calc(100vh - 32px)',
-  overflow: 'hidden',
+  overflowY: 'auto',
   boxSizing: 'border-box',
 };
 
@@ -214,7 +214,7 @@ export function useAppDialog() {
               <p className="mt-1 whitespace-pre-wrap break-words font-body-sm text-body-sm text-on-surface-variant">{dialog.message}</p>
             </div>
           </div>
-          <div className="flex justify-end gap-2 px-5 py-4">
+          <div className="flex flex-wrap justify-end gap-2 px-5 py-4">
             {dialog.kind === 'choice' ? (
               dialog.choices?.map((choice) => {
                 const choiceStyle = choice.tone ? toneStyles[choice.tone].confirmClass : 'border border-outline-variant text-on-surface hover:bg-surface-container-high';
