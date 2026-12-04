@@ -1,5 +1,13 @@
 import type { CheckInCounter, CheckInWindow } from './checkinAllocation';
-import type { CheckInCounterLock, CheckInCounterResource, OperationalSettings } from './types';
+import type {
+  CheckInCounterLayout,
+  CheckInCounterLock,
+  CheckInCounterResource,
+  CheckInCounterType,
+  CheckInLayoutGroup,
+  CheckInLayoutMember,
+  OperationalSettings,
+} from './types';
 
 export interface ParsedCheckInCounterInput {
   label: string;
@@ -23,7 +31,23 @@ export interface CheckInCounterResourceRow {
   clusterName: string;
   clusterBhs: string | null;
   isLegacy: boolean;
+  /** Type and segment from the layout the row is displayed with; time-specific values come from the helpers below. */
+  counterType: CheckInCounterType;
+  segment: string | null;
   activeLocks: ActiveCheckInCounterLock[];
+  /** Parts of the visible window when the counter belongs to no layout (shaded, not allocatable). */
+  unavailableSpans: CheckInUnavailableSpan[];
+}
+
+export interface CheckInUnavailableSpan extends CheckInWindow {
+  leftPercent: number;
+  widthPercent: number;
+}
+
+export interface CheckInCounterTypeWarning {
+  counter: CheckInCounter;
+  counterType: Exclude<CheckInCounterType, 'traditional'>;
+  layoutName: string;
 }
 
 export interface CheckInCounterResourceSection {
@@ -54,6 +78,26 @@ const UNGROUPED_CLUSTER_NAME = 'Ungrouped';
 const LOCAL_DATETIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
 const conflictLocksByResource = new WeakMap<CheckInCounterResourceRow, ActiveCheckInCounterLock[]>();
 const bhsValuesByResource = new WeakMap<CheckInCounterResourceRow, string[]>();
+const layoutSpansByResource = new WeakMap<CheckInCounterResourceRow, LayoutSpan[]>();
+// Open-ended layout periods expressed as lock windows; both parse as valid local datetimes.
+const OPEN_START = '1900-01-01T00:00';
+const OPEN_END = '9999-12-31T23:59';
+
+interface LayoutPeriod {
+  layout: CheckInCounterLayout;
+  start: number;
+  end: number;
+  startText: string;
+  endText: string;
+  groups: Map<string, CheckInLayoutGroup>;
+  members: Map<string, CheckInLayoutMember>;
+}
+
+interface LayoutSpan {
+  period: LayoutPeriod;
+  member: CheckInLayoutMember;
+  group: CheckInLayoutGroup | null;
+}
 
 function parseLocalDateTime(value: string): number {
   const match = LOCAL_DATETIME_PATTERN.exec(value);
@@ -156,29 +200,63 @@ function expandToken(token: string): string[] {
   return [token];
 }
 
-function buildGroupLookup(settings: OperationalSettings): Map<string, {
-  id: string;
-  name: string;
-  bhs: string | null;
-  sortOrder: number;
-}> {
-  const groupsByCounterId = new Map<string, {
-    id: string;
-    name: string;
-    bhs: string | null;
-    sortOrder: number;
-  }>();
-  for (const group of settings.checkInCounterGroups) {
-    for (const counterId of group.counterIds) {
-      groupsByCounterId.set(counterId, {
-        id: group.id,
-        name: group.name,
-        bhs: group.bhs || null,
-        sortOrder: group.sortOrder,
-      });
+function buildLayoutPeriods(layouts: CheckInCounterLayout[]): LayoutPeriod[] {
+  const ordered = [...layouts].sort((left, right) => (left.effectiveFrom ?? '').localeCompare(right.effectiveFrom ?? ''));
+  return ordered.map((layout, index) => {
+    const next = ordered[index + 1]?.effectiveFrom ?? null;
+    return {
+      layout,
+      start: layout.effectiveFrom == null ? -Infinity : parseLocalDateTime(layout.effectiveFrom),
+      end: next == null ? Infinity : parseLocalDateTime(next),
+      startText: layout.effectiveFrom ?? OPEN_START,
+      endText: next ?? OPEN_END,
+      groups: new Map(layout.groups.map((group) => [group.id, group])),
+      members: new Map(layout.members.map((member) => [member.counterId, member])),
+    };
+  });
+}
+
+/** Gaps in the counter's layout coverage, as virtual locks so allocation rejects them like a lock. */
+function layoutGapLocks(counter: CheckInCounterResource, spans: LayoutSpan[], periods: LayoutPeriod[]): CheckInCounterLock[] {
+  const covered = new Set(spans.map((span) => span.period));
+  const gaps: CheckInCounterLock[] = [];
+  for (const period of periods) {
+    if (covered.has(period)) continue;
+    const previous = gaps[gaps.length - 1];
+    if (previous && previous.end === period.startText) {
+      previous.end = period.endText;
+      continue;
     }
+    gaps.push({
+      id: `layout-gap:${counter.id}:${period.layout.id}`,
+      name: 'Ngoài bố trí quầy',
+      counterIds: [counter.id],
+      start: period.startText,
+      end: period.endText,
+      reason: `quầy ${counter.label} không thuộc bố trí "${period.layout.name}"`,
+      enabled: true,
+      createdAt: 0,
+      updatedAt: 0,
+    });
   }
-  return groupsByCounterId;
+  return gaps;
+}
+
+function unavailableSpan(lock: CheckInCounterLock, window: CheckInWindow): CheckInUnavailableSpan {
+  const start = lock.start > window.start ? lock.start : window.start;
+  const end = lock.end < window.end ? lock.end : window.end;
+  const windowStart = parseLocalDateTime(window.start);
+  const total = parseLocalDateTime(window.end) - windowStart;
+  return {
+    start,
+    end,
+    leftPercent: ((parseLocalDateTime(start) - windowStart) / total) * 100,
+    widthPercent: ((parseLocalDateTime(end) - parseLocalDateTime(start)) / total) * 100,
+  };
+}
+
+function spanAt(spans: LayoutSpan[], at: number): LayoutSpan | null {
+  return spans.find((span) => span.period.start <= at && at < span.period.end) ?? null;
 }
 
 function activeLocksForCounter(
@@ -244,31 +322,39 @@ function mergeCanonicalResourceMetadata(
 function resourceFromConfiguredCounter(
   counter: CheckInCounterResource,
   settings: OperationalSettings,
-  groupsByCounterId: Map<string, { id: string; name: string; bhs: string | null; sortOrder: number }>,
+  display: LayoutSpan | null,
+  spans: LayoutSpan[],
+  gapLocks: CheckInCounterLock[],
   visibleWindow: CheckInWindow | null | undefined
 ): CheckInCounterResourceRow {
-  const group = groupsByCounterId.get(counter.id) ?? null;
-  const clusterId = group?.id ?? UNGROUPED_CLUSTER_ID;
-  const clusterName = group?.name ?? UNGROUPED_CLUSTER_NAME;
-  const clusterBhs = group?.bhs ?? null;
-  const resource = {
+  const group = display?.group ?? null;
+  const resource: CheckInCounterResourceRow = {
     counter: counterFromLabel(counter.label),
     counterId: counter.id,
     label: normalizeLabel(counter.label),
     enabled: counter.enabled,
-    sortOrder: counter.sortOrder,
+    sortOrder: display?.member.sortOrder ?? counter.sortOrder,
     groupId: group?.id ?? null,
     groupName: group?.name ?? null,
     groupSortOrder: group?.sortOrder ?? null,
-    bhs: group?.bhs ?? null,
-    clusterId,
-    clusterName,
-    clusterBhs,
+    bhs: group?.bhs || null,
+    clusterId: group?.id ?? UNGROUPED_CLUSTER_ID,
+    clusterName: group?.name ?? UNGROUPED_CLUSTER_NAME,
+    clusterBhs: group?.bhs || null,
     isLegacy: false,
+    counterType: display?.member.counterType ?? 'traditional',
+    segment: display?.member.segment ?? null,
     activeLocks: activeLocksForCounter(counter.id, settings, visibleWindow),
+    unavailableSpans: visibleWindow
+      ? gapLocks.filter((lock) => windowsOverlap(lock, visibleWindow)).map((lock) => unavailableSpan(lock, visibleWindow))
+      : [],
   };
-  conflictLocksByResource.set(resource, conflictLocksForCounter(counter.id, settings));
-  bhsValuesByResource.set(resource, group?.bhs ? [group.bhs] : []);
+  conflictLocksByResource.set(resource, [
+    ...conflictLocksForCounter(counter.id, settings),
+    ...gapLocks.map((lock) => ({ lock })),
+  ]);
+  bhsValuesByResource.set(resource, resource.bhs ? [resource.bhs] : []);
+  if (spans.length > 0) layoutSpansByResource.set(resource, spans);
   return resource;
 }
 
@@ -288,7 +374,10 @@ function resourceFromLegacyCounter(counter: CheckInCounter, sortOrder: number): 
     clusterName: LEGACY_CLUSTER_NAME,
     clusterBhs: null,
     isLegacy: true,
+    counterType: 'traditional',
+    segment: null,
     activeLocks: [],
+    unavailableSpans: [],
   };
 }
 
@@ -309,12 +398,37 @@ export function buildCheckInCounterResources({
   groupByCounterGroup,
   visibleWindow = null,
 }: BuildCheckInCounterResourcesInput): CheckInCounterResourceRow[] {
-  const groupsByCounterId = buildGroupLookup(settings);
+  const periods = buildLayoutPeriods(settings.checkInCounterLayouts);
+  const visibleStart = visibleWindow ? parseLocalDateTime(visibleWindow.start) : -Infinity;
+  const visibleEnd = visibleWindow ? parseLocalDateTime(visibleWindow.end) : Infinity;
+  const overlapping = periods
+    .filter((period) => period.start < visibleEnd && visibleStart < period.end)
+    .map((period) => ({ period, overlap: Math.min(period.end, visibleEnd) - Math.max(period.start, visibleStart) }));
+  // Rows follow the layout covering most of the visible window; counters only present in
+  // another overlapping layout keep that layout's cluster.
+  const displayOrder = [...overlapping].sort((left, right) => right.overlap - left.overlap).map((entry) => entry.period);
+  const assignedKeys = new Set(assignedCounters.map((counter) => counterKey(normalizeAssignedCounter(counter))));
+
   const resources: CheckInCounterResourceRow[] = [];
   const seenKeys = new Set<string>();
   const resourcesByKey = new Map<string, CheckInCounterResourceRow>();
   for (const counter of settings.checkInCounters) {
-    const resource = resourceFromConfiguredCounter(counter, settings, groupsByCounterId, visibleWindow);
+    let display: LayoutSpan | null = null;
+    const spans: LayoutSpan[] = [];
+    let gapLocks: CheckInCounterLock[] = [];
+    if (periods.length > 0) {
+      for (const period of periods) {
+        const member = period.members.get(counter.id);
+        if (member) spans.push({ period, member, group: member.groupId ? period.groups.get(member.groupId) ?? null : null });
+      }
+      for (const period of displayOrder) {
+        display = spans.find((span) => span.period === period) ?? null;
+        if (display) break;
+      }
+      if (!display && !assignedKeys.has(counterKey(counterFromLabel(counter.label)))) continue;
+      gapLocks = layoutGapLocks(counter, spans, periods);
+    }
+    const resource = resourceFromConfiguredCounter(counter, settings, display, spans, gapLocks, visibleWindow);
     const key = counterKey(resource.counter);
     const existingResource = resourcesByKey.get(key);
     if (existingResource) {
@@ -355,19 +469,68 @@ export function buildCheckInCounterSections(resources: CheckInCounterResourceRow
   return sections;
 }
 
-export function buildCheckInBhsValue(counters: CheckInCounter[], resources: CheckInCounterResourceRow[]): string | null {
+/**
+ * BHS of the clusters serving `counters`. With dated layouts, `at` (check-in start) selects the
+ * layout in effect; without it the displayed cluster is used.
+ */
+export function buildCheckInBhsValue(counters: CheckInCounter[], resources: CheckInCounterResourceRow[], at?: string): string | null {
   const requestedKeys = new Set(counters.map((counter) => counterKey(normalizeAssignedCounter(counter))));
+  const atTime = at == null ? null : parseLocalDateTime(at);
   const bhsValues: string[] = [];
   const seenBhs = new Set<string>();
   for (const resource of resources) {
     if (!requestedKeys.has(counterKey(resource.counter))) continue;
-    for (const bhs of bhsValuesByResource.get(resource) ?? (resource.bhs ? [resource.bhs] : [])) {
+    const spans = layoutSpansByResource.get(resource);
+    const values = spans && atTime != null
+      ? [spanAt(spans, atTime)?.group?.bhs].filter((value): value is string => Boolean(value))
+      : bhsValuesByResource.get(resource) ?? (resource.bhs ? [resource.bhs] : []);
+    for (const bhs of values) {
       if (seenBhs.has(bhs)) continue;
       seenBhs.add(bhs);
       bhsValues.push(bhs);
     }
   }
   return bhsValues.length === 0 ? null : bhsValues.join(',');
+}
+
+/**
+ * Segment identity of each counter at `at`. Counters on different physical rows (or clusters)
+ * are never contiguous even when their grid rows touch.
+ */
+export function checkInCounterSegmentKeys(
+  counters: CheckInCounter[],
+  resources: CheckInCounterResourceRow[],
+  at: string
+): Array<string | null> {
+  const atTime = parseLocalDateTime(at);
+  const resourcesByKey = new Map(resources.map((resource) => [counterKey(resource.counter), resource]));
+  return counters.map((counter) => {
+    const resource = resourcesByKey.get(counterKey(normalizeAssignedCounter(counter)));
+    const spans = resource ? layoutSpansByResource.get(resource) : undefined;
+    const span = spans ? spanAt(spans, atTime) : null;
+    return span ? `${span.member.groupId ?? ''}|${span.member.segment ?? ''}` : null;
+  });
+}
+
+/** SBD / no-belt counters used by `counters` during `window`; allocation proceeds with a warning. */
+export function findCheckInCounterTypeWarnings(
+  counters: CheckInCounter[],
+  window: CheckInWindow,
+  resources: CheckInCounterResourceRow[]
+): CheckInCounterTypeWarning[] {
+  const requestedKeys = new Set(counters.map((counter) => counterKey(normalizeAssignedCounter(counter))));
+  const start = parseLocalDateTime(window.start);
+  const end = parseLocalDateTime(window.end);
+  const warnings: CheckInCounterTypeWarning[] = [];
+  for (const resource of resources) {
+    if (!requestedKeys.has(counterKey(resource.counter))) continue;
+    for (const span of layoutSpansByResource.get(resource) ?? []) {
+      if (span.member.counterType === 'traditional' || span.period.end <= start || end <= span.period.start) continue;
+      warnings.push({ counter: resource.counter, counterType: span.member.counterType, layoutName: span.period.layout.name });
+      break;
+    }
+  }
+  return warnings;
 }
 
 export function findCheckInLockConflict(

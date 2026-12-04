@@ -2,12 +2,14 @@ import {
   buildCheckInBhsValue,
   buildCheckInCounterResources,
   buildCheckInCounterSections,
+  checkInCounterSegmentKeys,
+  findCheckInCounterTypeWarnings,
   findCheckInLockConflict,
 } from './checkInCounterSettings';
 import { evaluateCounterRules, validateOperationalSettings } from './settingsRules';
 import { calculateGanttEdgeScrollVelocity } from './ganttDragScroll';
 import type { AirlineColorSetting, CheckInAllocationMode, CheckInCounterWindowMap, FlightCounter, FlightModification, FlightRecord, OperationalSettings } from './types';
-import type { CheckInCounterResourceRow, CheckInCounterResourceSection, CheckInLockConflict } from './checkInCounterSettings';
+import type { CheckInCounterResourceRow, CheckInCounterResourceSection, CheckInCounterTypeWarning, CheckInLockConflict } from './checkInCounterSettings';
 
 export const CHECKIN_SNAP_MINUTES = 15;
 export const CHECKIN_RESIZE_SNAP_MINUTES = 1;
@@ -77,6 +79,8 @@ export interface CheckInResourceBar {
   stackLaneCount: number;
   bhs: string | null;
   lockConflict: CheckInLockConflict | null;
+  /** Set when the counter is SBD / no-belt in the layout in effect; allocation is allowed. */
+  typeWarning: CheckInCounterTypeWarning | null;
 }
 
 export interface CheckInAllocationView {
@@ -344,11 +348,15 @@ function settingsBackedResources(resources: CheckInCounterResourceRow[] | null):
   return resources;
 }
 
-function buildDerivedBhsPatch(resources: CheckInCounterResourceRow[] | null, counters: CheckInCounter[]): Pick<FlightModification, 'bhs'> | Record<string, never> {
+function buildDerivedBhsPatch(
+  resources: CheckInCounterResourceRow[] | null,
+  counters: CheckInCounter[],
+  at: string
+): Pick<FlightModification, 'bhs'> | Record<string, never> {
   const settingsResources = settingsBackedResources(resources);
   if (!settingsResources) return {};
   return {
-    bhs: buildCheckInBhsValue(counters, settingsResources),
+    bhs: buildCheckInBhsValue(counters, settingsResources, at),
   };
 }
 
@@ -405,10 +413,33 @@ function compareCounters(left: CheckInCounter, right: CheckInCounter): number {
   return left.localeCompare(right);
 }
 
-function areCountersContiguous(counters: CheckInCounter[], roster: CheckInCounter[]): boolean {
+/**
+ * Adjacent roster rows are contiguous only when, at `at`, they share a layout cluster and segment
+ * (physical row); otherwise the allocation is shown as separate counters.
+ */
+function areCountersContiguous(
+  counters: CheckInCounter[],
+  roster: CheckInCounter[],
+  resources: CheckInCounterResourceRow[] | null = null,
+  at?: string
+): boolean {
   if (counters.length <= 1) return true;
   const indexes = counters.map((counter) => roster.findIndex((item) => counterKey(item) === counterKey(counter))).sort((a, b) => a - b);
-  return indexes.every((index, position) => index >= 0 && (position === 0 || index === indexes[position - 1] + 1));
+  if (!indexes.every((index, position) => index >= 0 && (position === 0 || index === indexes[position - 1] + 1))) return false;
+  if (!resources || at == null) return true;
+  const segments = checkInCounterSegmentKeys(counters, resources, at);
+  return segments.every((segment) => segment === segments[0]);
+}
+
+function allocationModePatch(
+  counters: CheckInCounter[],
+  roster: CheckInCounter[],
+  resources: CheckInCounterResourceRow[] | null,
+  window: CheckInWindow
+): Pick<FlightModification, 'checkInAllocationMode' | 'checkInCounterWindows'> {
+  return areCountersContiguous(counters, roster, resources, window.start)
+    ? { checkInAllocationMode: 'grouped', checkInCounterWindows: null }
+    : { checkInAllocationMode: 'broken', checkInCounterWindows: buildCounterWindowMap(counters, window) };
 }
 
 function applyRecordModification(record: FlightRecord, mod: FlightModification | undefined): FlightRecord | null {
@@ -854,8 +885,8 @@ export function buildCheckInRecordProjection({
 
   const rosterIndexes = buildRosterIndexes(roster);
   const settingsResources = settingsBackedResources(resourceRows);
-  const mode = record.checkInAllocationMode ?? (areCountersContiguous(counters, roster) ? 'grouped' : 'broken');
-  const bhs = settingsResources ? buildCheckInBhsValue(counters, settingsResources) : null;
+  const mode = record.checkInAllocationMode ?? (areCountersContiguous(counters, roster, resourceRows, sharedWindow.start) ? 'grouped' : 'broken');
+  const bhs = settingsResources ? buildCheckInBhsValue(counters, settingsResources, sharedWindow.start) : null;
   counters.forEach((counter) => {
     const counterIndex = rosterIndexes.get(counterKey(counter)) ?? -1;
     if (counterIndex < 0) return;
@@ -886,6 +917,7 @@ export function buildCheckInRecordProjection({
       stackLaneCount: 1,
       bhs,
       lockConflict,
+      typeWarning: findCheckInCounterTypeWarnings([counter], window, resourceRows)[0] ?? null,
     });
   });
   sortCheckInResourceBars(projection.resourceBars);
@@ -1034,9 +1066,8 @@ export function allocateCheckInCounters({
     counter: counters,
     checkInStart: window.start,
     checkInEnd: window.end,
-    checkInAllocationMode: 'grouped',
-    checkInCounterWindows: null,
-    ...buildDerivedBhsPatch(resourceContext.resources, counters),
+    ...allocationModePatch(counters, roster, resourceContext.resources, window),
+    ...buildDerivedBhsPatch(resourceContext.resources, counters, window.start),
   });
 }
 
@@ -1090,9 +1121,8 @@ export function reshapeCheckInAllocation({
     counter: counters,
     checkInStart: window.start,
     checkInEnd: window.end,
-    checkInAllocationMode: 'grouped',
-    checkInCounterWindows: null,
-    ...buildDerivedBhsPatch(resourceContext.resources, counters),
+    ...allocationModePatch(counters, roster, resourceContext.resources, window),
+    ...buildDerivedBhsPatch(resourceContext.resources, counters, window.start),
   });
 }
 
@@ -1118,7 +1148,7 @@ export function moveCheckInAllocation({
   modifications: Map<string, FlightModification>;
 }): FlightModification {
   const currentCounters = normalizeCheckInCounterList(record.counter);
-  const currentMode = record.checkInAllocationMode ?? (areCountersContiguous(currentCounters, roster) ? 'grouped' : 'broken');
+  const currentMode = record.checkInAllocationMode ?? (areCountersContiguous(currentCounters, roster, resources ?? null, buildCheckInWindow(record).start) ? 'grouped' : 'broken');
   const counters = currentMode === 'broken' && counter != null
     ? buildMovedSingleCounter(currentCounters, roster, counter, rowDelta)
     : buildMovedCounters(currentCounters, roster, rowDelta);
@@ -1162,13 +1192,16 @@ export function moveCheckInAllocation({
     proposedWindow,
   });
   validateResourceLocks({ counters: proposedCounters, window: proposedWindow, resources: resourceContext.resources });
+  // A grouped block moved across a segment boundary is no longer physically contiguous.
+  const modePatch = currentMode === 'grouped'
+    ? allocationModePatch(counters, roster, resourceContext.resources, window)
+    : { checkInAllocationMode: currentMode, ...counterWindowPatch };
   return buildModification(record, {
     counter: counters,
     checkInStart: window.start,
     checkInEnd: window.end,
-    checkInAllocationMode: currentMode,
-    ...counterWindowPatch,
-    ...buildDerivedBhsPatch(resourceContext.resources, counters),
+    ...modePatch,
+    ...buildDerivedBhsPatch(resourceContext.resources, counters, window.start),
   });
 }
 
@@ -1302,7 +1335,7 @@ export function addCheckInCounter({
   if (currentCounters.length === 0) throw new Error('Cannot add a counter to an unallocated check-in record.');
   const indexes = currentCounters.map((counter) => findCounterIndex(roster, counter)).sort((a, b) => a - b);
   if (indexes.some((index) => index < 0)) throw new Error('Current counter is not in the counter roster.');
-  const mode = record.checkInAllocationMode ?? (areCountersContiguous(currentCounters, roster) ? 'grouped' : 'broken');
+  const mode = record.checkInAllocationMode ?? (areCountersContiguous(currentCounters, roster, resources ?? null, buildCheckInWindow(record).start) ? 'grouped' : 'broken');
   const nextIndex = indexes[indexes.length - 1] + 1;
   if (nextIndex >= roster.length) throw new Error('No available counter row to add.');
   const counters = mode === 'grouped'
@@ -1325,13 +1358,16 @@ export function addCheckInCounter({
     proposedWindow: window,
   });
   validateResourceLocks({ counters, window, resources: resourceContext.resources });
+  // Extending a grouped block into another segment turns it into separate counters.
+  const modePatch = mode === 'grouped'
+    ? allocationModePatch(counters, roster, resourceContext.resources, window)
+    : { checkInAllocationMode: mode, ...counterWindowPatch };
   return buildModification(record, {
     counter: counters,
     checkInStart: window.start,
     checkInEnd: window.end,
-    checkInAllocationMode: mode,
-    ...counterWindowPatch,
-    ...buildDerivedBhsPatch(resourceContext.resources, counters),
+    ...modePatch,
+    ...buildDerivedBhsPatch(resourceContext.resources, counters, window.start),
   });
 }
 
@@ -1366,7 +1402,7 @@ export function removeCheckInCounter({
     checkInEnd: buildCheckInWindow(record).end,
     checkInAllocationMode: mode,
     ...counterWindowPatch,
-    ...buildDerivedBhsPatch(resourceContext.resources, counters),
+    ...buildDerivedBhsPatch(resourceContext.resources, counters, buildCheckInWindow(record).start),
   });
 }
 

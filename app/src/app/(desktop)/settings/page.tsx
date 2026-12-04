@@ -14,7 +14,6 @@ import {
   deleteGateFromSettings,
   renameCheckInCounterLabelInSettings,
   resolveSettingsAfterSave,
-  toggleCheckInCounterGroupMembership,
   toggleCheckInCounterLockMembership,
   toggleGateGroupMembership,
   toggleGateLockMembership,
@@ -31,7 +30,6 @@ import {
 import { getOperatorSessionEpoch, isOperatorSessionEpochCurrent } from '@/lib/operatorSessionCacheRegistry';
 import type {
   AirlineColorSetting,
-  CheckInCounterGroup,
   CheckInCounterLock,
   CheckInCounterResource,
   CounterAllocationRule,
@@ -50,6 +48,7 @@ import { useSessionState } from '../hooks/useSessionState';
 import AcGroupTab from './components/AcGroupTab';
 import RulesTab from './components/RulesTab';
 import CheckInCountersTab from './components/CheckInCountersTab';
+import type { CheckInLayoutUpdate } from './components/CheckInLayoutsPanel';
 import GatesTab from './components/GatesTab';
 import LocksAndOutagesTab from './components/LocksAndOutagesTab';
 import RouteCountryTab from './components/RouteCountryTab';
@@ -189,9 +188,6 @@ export default function SettingsPage() {
   const [ruleEnabled, setRuleEnabled] = useState(true);
   const [counterInventoryInput, setCounterInventoryInput] = useState('1-54, M1-M7, Transit');
   const [counterLabelDrafts, setCounterLabelDrafts] = useState<Record<string, string>>({});
-  const [counterGroupName, setCounterGroupName] = useState('');
-  const [counterGroupBhs, setCounterGroupBhs] = useState('');
-  const [counterGroupCounterIds, setCounterGroupCounterIds] = useState<string[]>([]);
   const [lockName, setLockName] = useState('');
   const [lockCounterIds, setLockCounterIds] = useState<string[]>([]);
   const [lockStart, setLockStart] = useState('');
@@ -477,10 +473,6 @@ export default function SettingsPage() {
     updateRule(rule.id, { conditions: updateConditions(rule.conditions, { aircraftGroups: nextGroups }) });
   };
 
-  const toggleDraftCounterGroupCounter = (counterId: string) => {
-    setCounterGroupCounterIds((current) => toggleId(current, counterId));
-  };
-
   const toggleDraftLockCounter = (counterId: string) => {
     setLockCounterIds((current) => toggleId(current, counterId));
   };
@@ -505,19 +497,30 @@ export default function SettingsPage() {
     }
     const now = currentTimestamp();
     const firstSortOrder = nextSortOrder(settings.checkInCounters);
+    const created = newLabels.map((label, index) => ({
+      id: makeId('CIC'),
+      label,
+      enabled: true,
+      sortOrder: firstSortOrder + index,
+      createdAt: now,
+      updatedAt: now,
+    }));
+    // New counters join the base layout so they stay visible before any dated layout takes over.
     setSettings((current) => ({
       ...current,
-      checkInCounters: [
-        ...current.checkInCounters,
-        ...newLabels.map((label, index) => ({
-          id: makeId('CIC'),
-          label,
-          enabled: true,
-          sortOrder: firstSortOrder + index,
-          createdAt: now,
-          updatedAt: now,
-        })),
-      ],
+      checkInCounters: [...current.checkInCounters, ...created],
+      checkInCounterLayouts: current.checkInCounterLayouts.map((layout) => (
+        layout.effectiveFrom == null
+          ? {
+            ...layout,
+            members: [
+              ...layout.members,
+              ...created.map((counter) => ({ counterId: counter.id, groupId: null, counterType: 'traditional' as const, segment: null, sortOrder: counter.sortOrder })),
+            ],
+            updatedAt: now,
+          }
+          : layout
+      )),
       updatedAt: now,
     }));
     setStatus(`Đã thêm ${newLabels.length} quầy thủ tục (chưa lưu)`);
@@ -573,82 +576,27 @@ export default function SettingsPage() {
     const counter = settings.checkInCounters.find((item) => item.id === id);
     const confirmed = await showConfirm({
       title: 'Xóa quầy',
-      message: `Xóa quầy ${counter?.label ?? 'này'}? Quầy sẽ bị xóa khỏi các nhóm quầy và khóa quầy.`,
+      message: `Xóa quầy ${counter?.label ?? 'này'}? Quầy sẽ bị xóa khỏi các bố trí quầy và khóa quầy.`,
       tone: 'warning',
       confirmLabel: 'Xóa',
     });
     if (!confirmed) return;
     const now = currentTimestamp();
     setSettings((current) => deleteCheckInCounterFromSettings(current, id, now));
-    setCounterGroupCounterIds((current) => current.filter((counterId) => counterId !== id));
     setLockCounterIds((current) => current.filter((counterId) => counterId !== id));
     setStatus('Đã xóa quầy thủ tục (chưa lưu)');
   };
 
-  const addCheckInCounterGroup = () => {
-    const now = currentTimestamp();
-    const groupId = makeId('CIG');
-    const selectedIds = [...counterGroupCounterIds];
-    setSettings((current) => ({
-      ...current,
-      checkInCounterGroups: [
-        ...current.checkInCounterGroups.map((group) => ({
-          ...group,
-          counterIds: group.counterIds.filter((counterId) => !selectedIds.includes(counterId)),
-          updatedAt: group.counterIds.some((counterId) => selectedIds.includes(counterId)) ? now : group.updatedAt,
-        })),
-        {
-          id: groupId,
-          name: counterGroupName.trim(),
-          bhs: counterGroupBhs.trim(),
-          counterIds: selectedIds,
-          sortOrder: nextSortOrder(current.checkInCounterGroups),
-          createdAt: now,
-          updatedAt: now,
-        },
-      ],
-      updatedAt: now,
-    }));
-    setCounterGroupName('');
-    setCounterGroupBhs('');
-    setCounterGroupCounterIds([]);
-    setStatus('Đã thêm nhóm quầy (chưa lưu)');
+  const applyLayoutChange = (update: CheckInLayoutUpdate, message: string) => {
+    try {
+      setSettings(update(settings, currentTimestamp(), makeId));
+      setStatus(message);
+    } catch (err) {
+      void showAlert({ title: 'Không đổi được bố trí quầy', message: err instanceof Error ? err.message : String(err), tone: 'error' });
+    }
   };
 
-  const updateCheckInCounterGroup = (id: string, patch: Partial<CheckInCounterGroup>) => {
-    const now = currentTimestamp();
-    setSettings((current) => ({
-      ...current,
-      checkInCounterGroups: current.checkInCounterGroups.map((group) => (
-        group.id === id ? { ...group, ...patch, updatedAt: now } : group
-      )),
-      updatedAt: now,
-    }));
-    setStatus('Đã đổi nhóm quầy (chưa lưu)');
-  };
-
-  const toggleCheckInCounterGroupCounter = (groupId: string, counterId: string) => {
-    const now = currentTimestamp();
-    setSettings((current) => toggleCheckInCounterGroupMembership(current, groupId, counterId, now));
-    setStatus('Đã đổi thành viên nhóm quầy (chưa lưu)');
-  };
-
-  const deleteCheckInCounterGroup = async (id: string) => {
-    const group = settings.checkInCounterGroups.find((item) => item.id === id);
-    const confirmed = await showConfirm({
-      title: 'Xóa nhóm quầy',
-      message: `Xóa nhóm quầy ${group?.name ?? 'này'}? Danh sách quầy và các khóa quầy vẫn được giữ nguyên.`,
-      tone: 'warning',
-      confirmLabel: 'Xóa',
-    });
-    if (!confirmed) return;
-    setSettings((current) => ({
-      ...current,
-      checkInCounterGroups: current.checkInCounterGroups.filter((item) => item.id !== id),
-      updatedAt: currentTimestamp(),
-    }));
-    setStatus('Đã xóa nhóm quầy (chưa lưu)');
-  };
+  const confirmLayoutChange = (title: string, message: string) => showConfirm({ title, message, tone: 'warning', confirmLabel: 'Xác nhận' });
 
   const addCheckInCounterLock = () => {
     const now = currentTimestamp();
@@ -1123,20 +1071,12 @@ export default function SettingsPage() {
               setCounterInventoryInput={setCounterInventoryInput}
               counterLabelDrafts={counterLabelDrafts}
               setCounterLabelDrafts={setCounterLabelDrafts}
-              counterGroupName={counterGroupName}
-              setCounterGroupName={setCounterGroupName}
-              counterGroupBhs={counterGroupBhs}
-              setCounterGroupBhs={setCounterGroupBhs}
-              counterGroupCounterIds={counterGroupCounterIds}
+              applyLayoutChange={applyLayoutChange}
+              confirmLayoutChange={confirmLayoutChange}
               addCheckInCounters={addCheckInCounters}
               updateCheckInCounter={updateCheckInCounter}
               confirmCheckInCounterLabelChange={confirmCheckInCounterLabelChange}
               deleteCheckInCounter={deleteCheckInCounter}
-              toggleDraftCounterGroupCounter={toggleDraftCounterGroupCounter}
-              addCheckInCounterGroup={addCheckInCounterGroup}
-              updateCheckInCounterGroup={updateCheckInCounterGroup}
-              toggleCheckInCounterGroupCounter={toggleCheckInCounterGroupCounter}
-              deleteCheckInCounterGroup={deleteCheckInCounterGroup}
             />
           )}
 

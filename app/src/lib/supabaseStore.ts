@@ -91,8 +91,9 @@ import {
   toAircraftGroupRows,
   toAircraftGroupTypeRows,
   toAirlineColorRows,
-  toCheckInCounterGroupMemberRows,
-  toCheckInCounterGroupRows,
+  toCheckInLayoutGroupRows,
+  toCheckInLayoutMemberRows,
+  toCheckInLayoutRows,
   toCheckInCounterLockMemberRows,
   toCheckInCounterLockRows,
   toCheckInCounterRows,
@@ -708,8 +709,9 @@ async function readOperationalSettingsRelational(): Promise<OperationalSettings>
     aircraftGroupTypeRows,
     counterRuleRows,
     checkInCounterRows,
-    checkInCounterGroupRows,
-    checkInCounterGroupMemberRows,
+    checkInLayoutRows,
+    checkInLayoutGroupRows,
+    checkInLayoutMemberRows,
     checkInCounterLockRows,
     checkInCounterLockMemberRows,
     gateResourceRows,
@@ -725,9 +727,10 @@ async function readOperationalSettingsRelational(): Promise<OperationalSettings>
     client().from('operational_aircraft_groups').select('*').order('name', { ascending: true }),
     client().from('operational_aircraft_group_types').select('*').order('aircraft_type', { ascending: true }),
     client().from('operational_counter_rules').select('*').order('sort_order', { ascending: true }),
-    client().from('operational_checkin_counters').select('*').order('sort_order', { ascending: true }),
-    client().from('operational_checkin_counter_groups').select('*').order('sort_order', { ascending: true }),
-    client().from('operational_checkin_counter_group_members').select('*').order('sort_order', { ascending: true }),
+    client().from('operational_checkin_all_counters').select('*').order('sort_order', { ascending: true }),
+    client().from('operational_checkin_layouts').select('*').order('effective_from', { ascending: true, nullsFirst: true }),
+    client().from('operational_checkin_layout_groups').select('*').order('sort_order', { ascending: true }),
+    client().from('operational_checkin_layout_members').select('*').order('sort_order', { ascending: true }),
     client().from('operational_checkin_counter_locks').select('*').order('start_time', { ascending: true }),
     client().from('operational_checkin_counter_lock_members').select('*').order('sort_order', { ascending: true }),
     client().from('operational_gate_resources').select('*').order('sort_order', { ascending: true }),
@@ -745,8 +748,9 @@ async function readOperationalSettingsRelational(): Promise<OperationalSettings>
     aircraftGroupTypeRows: assertOk(aircraftGroupTypeRows, 'load aircraft group types') as Parameters<typeof fromSettingsTableRows>[0]['aircraftGroupTypeRows'],
     counterRuleRows: assertOk(counterRuleRows, 'load counter rules') as Parameters<typeof fromSettingsTableRows>[0]['counterRuleRows'],
     checkInCounterRows: assertOk(checkInCounterRows, 'load check-in counters') as Parameters<typeof fromSettingsTableRows>[0]['checkInCounterRows'],
-    checkInCounterGroupRows: assertOk(checkInCounterGroupRows, 'load check-in counter groups') as Parameters<typeof fromSettingsTableRows>[0]['checkInCounterGroupRows'],
-    checkInCounterGroupMemberRows: assertOk(checkInCounterGroupMemberRows, 'load check-in counter group members') as Parameters<typeof fromSettingsTableRows>[0]['checkInCounterGroupMemberRows'],
+    checkInLayoutRows: assertOk(checkInLayoutRows, 'load check-in counter layouts') as Parameters<typeof fromSettingsTableRows>[0]['checkInLayoutRows'],
+    checkInLayoutGroupRows: assertOk(checkInLayoutGroupRows, 'load check-in layout groups') as Parameters<typeof fromSettingsTableRows>[0]['checkInLayoutGroupRows'],
+    checkInLayoutMemberRows: assertOk(checkInLayoutMemberRows, 'load check-in layout members') as Parameters<typeof fromSettingsTableRows>[0]['checkInLayoutMemberRows'],
     checkInCounterLockRows: assertOk(checkInCounterLockRows, 'load check-in counter locks') as Parameters<typeof fromSettingsTableRows>[0]['checkInCounterLockRows'],
     checkInCounterLockMemberRows: assertOk(checkInCounterLockMemberRows, 'load check-in counter lock members') as Parameters<typeof fromSettingsTableRows>[0]['checkInCounterLockMemberRows'],
     gateResourceRows: assertOk(gateResourceRows, 'load gate resources') as Parameters<typeof fromSettingsTableRows>[0]['gateResourceRows'],
@@ -779,7 +783,9 @@ async function writeOperationalSettingsRelational(settings: OperationalSettings,
   const normalized = validateOperationalSettings(settings);
   await upsertOperationalSettingsRowWithDashboardAlertFallback(normalized, options);
   await clearTableRows('operational_aircraft_group_types', 'group_id', options);
-  await clearTableRows('operational_checkin_counter_group_members', 'group_id', options);
+  // Layout members reference layout groups; both are rewritten in full so removed groups do not linger.
+  await clearTableRows('operational_checkin_layout_members', 'layout_id', options);
+  await clearTableRows('operational_checkin_layout_groups', 'layout_id', options);
   await clearTableRows('operational_checkin_counter_lock_members', 'lock_id', options);
   await clearTableRows('operational_gate_group_members', 'group_id', options);
   await clearTableRows('operational_gate_lock_members', 'lock_id', options);
@@ -788,8 +794,10 @@ async function writeOperationalSettingsRelational(settings: OperationalSettings,
   await replaceTableRows('operational_airline_colors', toAirlineColorRows(normalized), 'airline_code', 'airline_code', options);
   await replaceTableRows('operational_aircraft_groups', toAircraftGroupRows(normalized), 'id', 'id', options);
   await replaceTableRows('operational_counter_rules', toCounterRuleRows(normalized), 'id', 'id', options);
-  await replaceTableRows('operational_checkin_counters', toCheckInCounterRows(normalized), 'id', 'id', options);
-  await replaceTableRows('operational_checkin_counter_groups', toCheckInCounterGroupRows(normalized), 'id', 'id', options);
+  const counters = toCheckInCounterRows(normalized);
+  await replaceTableRows('operational_checkin_counters', counters.filter((row) => !row.id.startsWith('dated-counter_')), 'id', 'id', options);
+  await replaceTableRows('operational_checkin_layout_counters', counters.filter((row) => row.id.startsWith('dated-counter_')), 'id', 'id', options);
+  await replaceTableRows('operational_checkin_layouts', toCheckInLayoutRows(normalized), 'id', 'id', options);
   await replaceTableRows('operational_checkin_counter_locks', toCheckInCounterLockRows(normalized), 'id', 'id', options);
   await replaceTableRows('operational_gate_resources', toGateResourceRows(normalized), 'id', 'id', options);
   await replaceTableRows('operational_gate_groups', toGateGroupRows(normalized), 'id', 'id', options);
@@ -797,7 +805,8 @@ async function writeOperationalSettingsRelational(settings: OperationalSettings,
   await replaceTableRows('operational_stand_gate_mappings', toStandGateMappingRows(normalized), 'id', 'id', options);
 
   await upsertTableRows('operational_aircraft_group_types', toAircraftGroupTypeRows(normalized), 'group_id,aircraft_type', options);
-  await upsertTableRows('operational_checkin_counter_group_members', toCheckInCounterGroupMemberRows(normalized), 'group_id,counter_id', options);
+  await upsertTableRows('operational_checkin_layout_groups', toCheckInLayoutGroupRows(normalized), 'layout_id,id', options);
+  await upsertTableRows('operational_checkin_layout_members', toCheckInLayoutMemberRows(normalized), 'layout_id,counter_id', options);
   await upsertTableRows('operational_checkin_counter_lock_members', toCheckInCounterLockMemberRows(normalized), 'lock_id,counter_id', options);
   await upsertTableRows('operational_gate_group_members', toGateGroupMemberRows(normalized), 'group_id,gate_id', options);
   await upsertTableRows('operational_gate_lock_members', toGateLockMemberRows(normalized), 'lock_id,gate_id', options);

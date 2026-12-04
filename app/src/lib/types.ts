@@ -245,12 +245,36 @@ export interface CheckInCounterResource {
   updatedAt: number;
 }
 
-export interface CheckInCounterGroup {
+export type CheckInCounterType = 'traditional' | 'sbd' | 'no_belt';
+
+/** A counter cluster (island) served by one BHS inside one layout. */
+export interface CheckInLayoutGroup {
   id: string;
   name: string;
   bhs: string;
-  counterIds: string[];
   sortOrder: number;
+}
+
+export interface CheckInLayoutMember {
+  counterId: string;
+  groupId: string | null;
+  counterType: CheckInCounterType;
+  /** Physical row of adjacent counters; counters in different segments are not contiguous. */
+  segment: string | null;
+  sortOrder: number;
+}
+
+/**
+ * Counter layout in effect from `effectiveFrom` (local yyyy-mm-ddTHH:mm) until the next layout starts.
+ * Exactly one base layout has `effectiveFrom: null`.
+ */
+export interface CheckInCounterLayout {
+  id: string;
+  name: string;
+  effectiveFrom: string | null;
+  note: string | null;
+  groups: CheckInLayoutGroup[];
+  members: CheckInLayoutMember[];
   createdAt: number;
   updatedAt: number;
 }
@@ -332,7 +356,7 @@ export interface OperationalSettings {
   aircraftGroups: AircraftGroup[];
   counterAllocationRules: CounterAllocationRule[];
   checkInCounters: CheckInCounterResource[];
-  checkInCounterGroups: CheckInCounterGroup[];
+  checkInCounterLayouts: CheckInCounterLayout[];
   checkInCounterLocks: CheckInCounterLock[];
   gateResources: GateResource[];
   gateGroups: GateGroup[];

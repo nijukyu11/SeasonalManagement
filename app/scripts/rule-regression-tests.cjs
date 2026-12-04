@@ -366,6 +366,7 @@ async function run() {
     buildCheckInBhsValue,
     buildCheckInCounterResources,
     buildCheckInCounterSections,
+    findCheckInCounterTypeWarnings,
     findCheckInLockConflict,
     parseCheckInCounterInventoryInput,
   } = require(path.join(tempDir, 'checkInCounterSettings.js'));
@@ -395,13 +396,35 @@ async function run() {
     selectGatePdfPreviewGroups,
   } = require(path.join(tempDir, 'gatePdfExport.js'));
   const {
+    cloneCheckInLayout,
+    compareCheckInLayouts,
     deleteCheckInCounterFromSettings,
+    placeCountersInCheckInLayout,
     renameCheckInCounterLabelInSettings,
     resolveSettingsAfterSave,
-    toggleCheckInCounterGroupMembership,
     toggleCheckInCounterLockMembership,
     toggleGateLockMembership,
   } = require(path.join(tempDir, 'settingsPageActions.js'));
+  // Converts a legacy-style `checkInCounterGroups` fixture into the equivalent base counter layout.
+  const withBaseLayout = ({ checkInCounterGroups = [], ...input }) => ({
+    ...input,
+    checkInCounterLayouts: [{
+      id: 'layout-base',
+      name: 'Base',
+      effectiveFrom: null,
+      note: null,
+      groups: checkInCounterGroups.map((group) => ({ id: group.id, name: group.name, bhs: group.bhs, sortOrder: group.sortOrder })),
+      members: (input.checkInCounters ?? []).map((counter) => ({
+        counterId: counter.id,
+        groupId: checkInCounterGroups.find((group) => group.counterIds.includes(counter.id))?.id ?? null,
+        counterType: 'traditional',
+        segment: null,
+        sortOrder: counter.sortOrder,
+      })),
+      createdAt: 1,
+      updatedAt: 1,
+    }],
+  });
 
   const plannedWriteChunks = chunkFirestoreWrites(Array.from({ length: 501 }, (_, index) => index));
   assert(FIRESTORE_WRITE_BATCH_SIZE <= 200, `Firestore browser writes should use conservative batches, got ${FIRESTORE_WRITE_BATCH_SIZE}`);
@@ -998,8 +1021,8 @@ async function run() {
       emptyOperationalSettings.airlineColors.some((item) => item.airlineCode === 'QV' && item.color === '#003C71') &&
       Array.isArray(emptyOperationalSettings.checkInCounters) &&
       emptyOperationalSettings.checkInCounters.length === 0 &&
-      Array.isArray(emptyOperationalSettings.checkInCounterGroups) &&
-      emptyOperationalSettings.checkInCounterGroups.length === 0 &&
+      Array.isArray(emptyOperationalSettings.checkInCounterLayouts) &&
+      emptyOperationalSettings.checkInCounterLayouts.length === 0 &&
       Array.isArray(emptyOperationalSettings.checkInCounterLocks) &&
       emptyOperationalSettings.checkInCounterLocks.length === 0 &&
       Array.isArray(emptyOperationalSettings.gateLocks) &&
@@ -1409,7 +1432,7 @@ async function run() {
         { id: 'counter-1', label: 'A01', enabled: true, sortOrder: 1, createdAt: 1, updatedAt: 1 },
         { id: 'counter-2', label: ' a01 ', enabled: true, sortOrder: 2, createdAt: 2, updatedAt: 2 },
       ],
-      checkInCounterGroups: [],
+      checkInCounterLayouts: [],
       checkInCounterLocks: [],
       updatedAt: 1,
     });
@@ -1420,27 +1443,43 @@ async function run() {
     duplicateCounterLabelError?.message.includes('Counter labels must be unique'),
     `duplicate check-in counter labels should be rejected case-insensitively, got ${duplicateCounterLabelError?.message}`
   );
-  let duplicateCounterGroupMembershipError = null;
+  let duplicateLayoutMemberError = null;
   try {
-    validateOperationalSettings({
+    const layoutSettings = validateOperationalSettings(withBaseLayout({
       aircraftGroups: [],
       counterAllocationRules: [],
-      checkInCounters: [
-        { id: 'counter-1', label: 'A01', enabled: true, sortOrder: 1, createdAt: 1, updatedAt: 1 },
-      ],
-      checkInCounterGroups: [
-        { id: 'group-1', name: 'Zone A', bhs: 'BHS1', counterIds: ['counter-1'], sortOrder: 1, createdAt: 1, updatedAt: 1 },
-        { id: 'group-2', name: 'Zone B', bhs: 'BHS2', counterIds: [' counter-1 '], sortOrder: 2, createdAt: 2, updatedAt: 2 },
-      ],
+      checkInCounters: [{ id: 'counter-1', label: 'A01', enabled: true, sortOrder: 1, createdAt: 1, updatedAt: 1 }],
       checkInCounterLocks: [],
       updatedAt: 1,
-    });
+    }));
+    const base = layoutSettings.checkInCounterLayouts[0];
+    validateOperationalSettings({ ...layoutSettings, checkInCounterLayouts: [{ ...base, members: [...base.members, { ...base.members[0], sortOrder: 9 }] }] });
   } catch (err) {
-    duplicateCounterGroupMembershipError = err;
+    duplicateLayoutMemberError = err;
   }
   assert(
-    duplicateCounterGroupMembershipError?.message.includes('may belong to only one counter group'),
-    `duplicate check-in counter group membership should be rejected, got ${duplicateCounterGroupMembershipError?.message}`
+    duplicateLayoutMemberError?.message.includes('may appear only once in layout'),
+    `a counter listed twice in one layout should be rejected, got ${duplicateLayoutMemberError?.message}`
+  );
+  let missingBaseLayoutError = null;
+  try {
+    const layoutSettings = validateOperationalSettings(withBaseLayout({
+      aircraftGroups: [],
+      counterAllocationRules: [],
+      checkInCounters: [{ id: 'counter-1', label: 'A01', enabled: true, sortOrder: 1, createdAt: 1, updatedAt: 1 }],
+      checkInCounterLocks: [],
+      updatedAt: 1,
+    }));
+    validateOperationalSettings({
+      ...layoutSettings,
+      checkInCounterLayouts: [{ ...layoutSettings.checkInCounterLayouts[0], effectiveFrom: '2027-05-01T00:00' }],
+    });
+  } catch (err) {
+    missingBaseLayoutError = err;
+  }
+  assert(
+    missingBaseLayoutError?.message.includes('require one base layout'),
+    `dated layouts without a base layout should be rejected, got ${missingBaseLayoutError?.message}`
   );
   let invalidCounterLockWindowError = null;
   try {
@@ -1450,7 +1489,7 @@ async function run() {
       checkInCounters: [
         { id: 'counter-1', label: 'A01', enabled: true, sortOrder: 1, createdAt: 1, updatedAt: 1 },
       ],
-      checkInCounterGroups: [],
+      checkInCounterLayouts: [],
       checkInCounterLocks: [
         {
           id: 'lock-1',
@@ -1519,7 +1558,7 @@ async function run() {
     JSON.stringify(parseCheckInCounterInventoryInput('GateA gatea GATEB;gateb').map((item) => item.label)) === JSON.stringify(['GateA', 'GATEB']),
     `counter inventory input should de-dupe case-insensitively while preserving first spelling`
   );
-  const pageActionSettings = validateOperationalSettings({
+  const pageActionSettings = validateOperationalSettings(withBaseLayout({
     aircraftGroups: [],
     counterAllocationRules: [],
     checkInCounters: [
@@ -1536,7 +1575,7 @@ async function run() {
       { id: 'l2', name: 'Maintenance T', counterIds: ['c3'], start: '2026-05-08T07:00', end: '2026-05-08T08:00', reason: 'T', enabled: true, createdAt: 1, updatedAt: 1 },
     ],
     updatedAt: 1,
-  });
+  }));
   const pageActionSavedSnapshot = JSON.stringify(pageActionSettings);
   const pageActionNormalizedSave = validateOperationalSettings({ ...pageActionSettings, updatedAt: 50 });
   assert(
@@ -1557,23 +1596,38 @@ async function run() {
   const counterDeletedSettings = deleteCheckInCounterFromSettings(pageActionSettings, 'c2', 60);
   assert(
     JSON.stringify(counterDeletedSettings.checkInCounters.map((counter) => counter.id)) === JSON.stringify(['c1', 'c3']) &&
-      JSON.stringify(counterDeletedSettings.checkInCounterGroups.find((group) => group.id === 'g1')?.counterIds) === JSON.stringify(['c1']) &&
-      JSON.stringify(counterDeletedSettings.checkInCounterGroups.find((group) => group.id === 'g2')?.counterIds) === JSON.stringify(['c3']) &&
+      JSON.stringify(counterDeletedSettings.checkInCounterLayouts[0].members.map((member) => member.counterId)) === JSON.stringify(['c1', 'c3']) &&
       JSON.stringify(counterDeletedSettings.checkInCounterLocks.find((lock) => lock.id === 'l1')?.counterIds) === JSON.stringify(['c1']) &&
       JSON.stringify(counterDeletedSettings.checkInCounterLocks.find((lock) => lock.id === 'l2')?.counterIds) === JSON.stringify(['c3']),
-    `counter delete helper should remove only the deleted counter and clean group/lock refs, got ${JSON.stringify(counterDeletedSettings)}`
+    `counter delete helper should remove only the deleted counter and clean layout/lock refs, got ${JSON.stringify(counterDeletedSettings)}`
   );
-  const movedToGroupB = toggleCheckInCounterGroupMembership(pageActionSettings, 'g2', 'c2', 70);
-  assert(
-    JSON.stringify(movedToGroupB.checkInCounterGroups.find((group) => group.id === 'g1')?.counterIds) === JSON.stringify(['c1']) &&
-      JSON.stringify(movedToGroupB.checkInCounterGroups.find((group) => group.id === 'g2')?.counterIds) === JSON.stringify(['c3', 'c2']),
-    `group membership toggle should move a counter into the target group and remove it from other groups, got ${JSON.stringify(movedToGroupB.checkInCounterGroups)}`
+  let layoutIdSeq = 0;
+  const layoutMakeId = (prefix) => `${prefix}-${++layoutIdSeq}`;
+  const expandedLayoutSettings = placeCountersInCheckInLayout(
+    cloneCheckInLayout(pageActionSettings, 'layout-base', { id: 'layout-2027', name: 'Sau mở rộng', effectiveFrom: '2027-05-01T00:00' }, 70),
+    'layout-2027',
+    { counters: '2, 55-56', groupName: 'CT03', bhs: 'CT03', segment: 'C-1', counterType: 'sbd' },
+    71,
+    layoutMakeId
   );
-  const toggledOffGroupB = toggleCheckInCounterGroupMembership(movedToGroupB, 'g2', 'c2', 71);
+  const expandedLayout = expandedLayoutSettings.checkInCounterLayouts.find((layout) => layout.id === 'layout-2027');
+  const expandedGroupId = expandedLayout.groups.find((group) => group.name === 'CT03')?.id;
   assert(
-    JSON.stringify(toggledOffGroupB.checkInCounterGroups.find((group) => group.id === 'g1')?.counterIds) === JSON.stringify(['c1']) &&
-      JSON.stringify(toggledOffGroupB.checkInCounterGroups.find((group) => group.id === 'g2')?.counterIds) === JSON.stringify(['c3']),
-    `group membership toggle should remove an existing target membership without restoring previous groups, got ${JSON.stringify(toggledOffGroupB.checkInCounterGroups)}`
+    validateOperationalSettings(expandedLayoutSettings) &&
+      JSON.stringify(expandedLayoutSettings.checkInCounters.map((counter) => counter.label)) === JSON.stringify(['1', '2', 'Transit', '55', '56']) &&
+      JSON.stringify(expandedLayout.members.filter((member) => member.groupId === expandedGroupId).map((member) => [expandedLayoutSettings.checkInCounters.find((counter) => counter.id === member.counterId)?.label, member.counterType, member.segment])) ===
+        JSON.stringify([['2', 'sbd', 'C-1'], ['55', 'sbd', 'C-1'], ['56', 'sbd', 'C-1']]) &&
+      expandedLayoutSettings.checkInCounterLayouts.find((layout) => layout.id === 'layout-base').members.find((member) => member.counterId === 'c2')?.groupId === 'g1',
+    `placing counters should create missing counters and the cluster in the target layout only, got ${JSON.stringify(expandedLayoutSettings.checkInCounterLayouts)}`
+  );
+  const layoutDifferences = compareCheckInLayouts(expandedLayoutSettings, 'layout-base', 'layout-2027');
+  assert(
+    JSON.stringify(layoutDifferences.map((difference) => [difference.label, difference.left, difference.right])) === JSON.stringify([
+      ['2', 'Island A (BHS BHS-A) · Truyền thống', 'CT03 (BHS CT03) · C-1 · SBD'],
+      ['55', null, 'CT03 (BHS CT03) · C-1 · SBD'],
+      ['56', null, 'CT03 (BHS CT03) · C-1 · SBD'],
+    ]),
+    `layout comparison should list counters whose cluster, segment or type changed, got ${JSON.stringify(layoutDifferences)}`
   );
   const lockAddedSettings = toggleCheckInCounterLockMembership(pageActionSettings, 'l2', 'c1', 80);
   assert(
@@ -1620,7 +1674,7 @@ async function run() {
       renamedCounterSettings.checkInCounters.find((counter) => counter.id === 'c2')?.updatedAt === 1,
     `confirmed counter rename helper should update only the target counter label and timestamp, got ${JSON.stringify(renamedCounterSettings.checkInCounters)}`
   );
-  const counterSettings = validateOperationalSettings({
+  const counterSettings = validateOperationalSettings(withBaseLayout({
     aircraftGroups: [],
     counterAllocationRules: [],
     checkInCounters: [
@@ -1636,7 +1690,7 @@ async function run() {
       { id: 'l1', name: 'C2 Outage', counterIds: ['c2'], start: '2026-05-08T04:00', end: '2026-05-08T07:00', reason: 'Maintenance', enabled: true, createdAt: 1, updatedAt: 1 },
     ],
     updatedAt: 1,
-  });
+  }));
   const resourceRows = buildCheckInCounterResources({ settings: counterSettings, assignedCounters: [], groupByCounterGroup: false, visibleWindow: { start: '2026-05-08T03:00', end: '2026-05-08T08:00' } });
   assert(
     JSON.stringify(resourceRows.map((row) => row.label)) === JSON.stringify(['1', '2', 'M1']) &&
@@ -1672,7 +1726,7 @@ async function run() {
       noDuplicateLegacyRows.every((row) => !row.isLegacy),
     `assigned numeric strings should match configured numeric labels instead of appending legacy duplicates, got ${JSON.stringify(noDuplicateLegacyRows)}`
   );
-  const duplicateCanonicalCounterSettings = validateOperationalSettings({
+  const duplicateCanonicalCounterSettings = validateOperationalSettings(withBaseLayout({
     aircraftGroups: [],
     counterAllocationRules: [],
     checkInCounters: [
@@ -1686,7 +1740,7 @@ async function run() {
       { id: 'canonical-lock', name: 'Canonical Lock', counterIds: ['numeric-01'], start: '2026-05-08T05:00', end: '2026-05-08T06:00', reason: null, enabled: true, createdAt: 1, updatedAt: 1 },
     ],
     updatedAt: 1,
-  });
+  }));
   const duplicateCanonicalRows = buildCheckInCounterResources({ settings: duplicateCanonicalCounterSettings, assignedCounters: [], groupByCounterGroup: false, visibleWindow: { start: '2026-05-08T04:00', end: '2026-05-08T07:00' } });
   assert(
     duplicateCanonicalRows.length === 1 &&
@@ -1703,7 +1757,7 @@ async function run() {
     checkInCounters: [
       { id: 'c1', label: '1', enabled: true, sortOrder: 1, createdAt: 1, updatedAt: 1 },
     ],
-    checkInCounterGroups: [],
+    checkInCounterLayouts: [],
     checkInCounterLocks: [
       { id: 'disabled-lock', name: 'Disabled Outage', counterIds: ['c1'], start: '2026-05-08T05:00', end: '2026-05-08T06:00', reason: null, enabled: false, createdAt: 1, updatedAt: 1 },
     ],
@@ -1721,7 +1775,7 @@ async function run() {
       findCheckInLockConflict(['2'], { start: '2026-05-08T05:00', end: '2026-05-08T06:00' }, lockOutsideVisibleRows)?.lock.name === 'C2 Outage',
     `lock conflicts should still be detected when display activeLocks were filtered by visible window, got ${JSON.stringify(lockOutsideVisibleRows)}`
   );
-  const groupedResourceSettings = validateOperationalSettings({
+  const groupedResourceSettings = validateOperationalSettings(withBaseLayout({
     aircraftGroups: [],
     counterAllocationRules: [],
     checkInCounters: [
@@ -1736,7 +1790,7 @@ async function run() {
     ],
     checkInCounterLocks: [],
     updatedAt: 1,
-  });
+  }));
   const groupedRows = buildCheckInCounterResources({ settings: groupedResourceSettings, assignedCounters: ['L1'], groupByCounterGroup: true });
   const groupedSections = buildCheckInCounterSections(groupedRows);
   assert(
@@ -1838,9 +1892,10 @@ async function run() {
     checkInCounters: [
       { id: 'counter-1', label: 'A01', enabled: true, sortOrder: 1, createdAt: 1, updatedAt: 1 },
     ],
-    checkInCounterGroups: [
-      { id: 'counter-group-1', name: 'Zone A', bhs: 'BHS1', counterIds: ['counter-1'], sortOrder: 1, createdAt: 1, updatedAt: 1 },
-    ],
+    checkInCounterLayouts: withBaseLayout({
+      checkInCounters: [{ id: 'counter-1', label: 'A01', enabled: true, sortOrder: 1, createdAt: 1, updatedAt: 1 }],
+      checkInCounterGroups: [{ id: 'counter-group-1', name: 'Zone A', bhs: 'BHS1', counterIds: ['counter-1'], sortOrder: 1 }],
+    }).checkInCounterLayouts,
     checkInCounterLocks: [
       {
         id: 'counter-lock-1',
@@ -1861,7 +1916,7 @@ async function run() {
       removedGroupSettings.counterAllocationRules[0].enabled === false &&
       removedGroupSettings.counterAllocationRules[0].conditions.aircraftGroups.length === 0 &&
       removedGroupSettings.checkInCounters.length === 1 &&
-      removedGroupSettings.checkInCounterGroups.length === 1 &&
+      removedGroupSettings.checkInCounterLayouts.length === 1 &&
       removedGroupSettings.checkInCounterLocks.length === 1,
     `deleting an A/C group should remove references, disable empty rules, and preserve check-in settings, got ${JSON.stringify(removedGroupSettings)}`
   );
@@ -6010,7 +6065,7 @@ async function run() {
     `canonical Daily/Detailed-added no-counter departures should render in Check-in unallocated, got ${JSON.stringify(canonicalAddedCheckInView)}`
   );
 
-  const checkInDomainSettings = validateOperationalSettings({
+  const checkInDomainSettings = validateOperationalSettings(withBaseLayout({
     aircraftGroups: [],
     counterAllocationRules: [{
       id: 'domain-vj-321',
@@ -6037,7 +6092,7 @@ async function run() {
       { id: 'domain-m1-lock', name: 'M1 Outage', counterIds: ['domain-m1'], start: '2026-05-08T05:00', end: '2026-05-08T06:00', reason: 'Maintenance', enabled: true, createdAt: 1, updatedAt: 1 },
     ],
     updatedAt: 1,
-  });
+  }));
   const settingsBackedView = buildCheckInAllocationView({
     records: [
       { ...checkInRecord, counter: ['1'] },
@@ -6077,6 +6132,78 @@ async function run() {
     JSON.stringify(bhsAllocated.counter) === JSON.stringify([1, 2]) &&
       bhsAllocated.bhs === 'BHS-A',
     `settings-backed allocation should write derived BHS into the modification, got ${JSON.stringify(bhsAllocated)}`
+  );
+
+  // Terminal expansion: base layout until 2027-05-01 00:00, then 22 moves to CT02 as SBD on another
+  // segment and 55 opens in CT03.
+  const datedLayoutCounter = (id, label, sortOrder) => ({ id, label, enabled: true, sortOrder, createdAt: 1, updatedAt: 1 });
+  const datedLayoutSettings = validateOperationalSettings({
+    ...checkInDomainSettings,
+    checkInCounters: [datedLayoutCounter('c21', '21', 1), datedLayoutCounter('c22', '22', 2), datedLayoutCounter('c55', '55', 3)],
+    checkInCounterLocks: [],
+    checkInCounterLayouts: [
+      {
+        id: 'layout-base', name: 'Hiện tại', effectiveFrom: null, note: null, createdAt: 1, updatedAt: 1,
+        groups: [{ id: 'ct01', name: 'CT01', bhs: 'CT01', sortOrder: 1 }],
+        members: [
+          { counterId: 'c21', groupId: 'ct01', counterType: 'traditional', segment: 'A-1', sortOrder: 1 },
+          { counterId: 'c22', groupId: 'ct01', counterType: 'traditional', segment: 'A-1', sortOrder: 2 },
+        ],
+      },
+      {
+        id: 'layout-2027', name: 'Sau mở rộng', effectiveFrom: '2027-05-01T00:00', note: null, createdAt: 1, updatedAt: 1,
+        groups: [
+          { id: 'ct01', name: 'CT01', bhs: 'CT01', sortOrder: 1 },
+          { id: 'ct02', name: 'CT02', bhs: 'CT02', sortOrder: 2 },
+          { id: 'ct03', name: 'CT03', bhs: 'CT03', sortOrder: 3 },
+        ],
+        members: [
+          { counterId: 'c21', groupId: 'ct01', counterType: 'traditional', segment: 'A-1', sortOrder: 1 },
+          { counterId: 'c22', groupId: 'ct02', counterType: 'sbd', segment: 'B-1', sortOrder: 2 },
+          { counterId: 'c55', groupId: 'ct03', counterType: 'traditional', segment: 'C-1', sortOrder: 3 },
+        ],
+      },
+    ],
+  });
+  const datedRows = (start, end) => buildCheckInCounterResources({ settings: datedLayoutSettings, assignedCounters: [], groupByCounterGroup: true, visibleWindow: { start, end } });
+  const beforeExpansionRows = datedRows('2027-04-30T00:00', '2027-04-30T23:59');
+  const afterExpansionRows = datedRows('2027-05-01T00:00', '2027-05-01T23:59');
+  const straddlingRows = datedRows('2027-04-30T20:00', '2027-05-02T04:00');
+  const straddling55 = straddlingRows.find((row) => row.label === '55');
+  assert(
+    JSON.stringify(beforeExpansionRows.map((row) => [row.label, row.groupName])) === JSON.stringify([['21', 'CT01'], ['22', 'CT01']]) &&
+      JSON.stringify(afterExpansionRows.map((row) => [row.label, row.groupName, row.counterType])) === JSON.stringify([['21', 'CT01', 'traditional'], ['22', 'CT02', 'sbd'], ['55', 'CT03', 'traditional']]) &&
+      JSON.stringify(straddling55?.unavailableSpans) === JSON.stringify([{ start: '2027-04-30T20:00', end: '2027-05-01T00:00', leftPercent: 0, widthPercent: 12.5 }]),
+    `rows should follow the layout in effect for the visible window and shade pre-opening time, got ${JSON.stringify({ beforeExpansionRows, afterExpansionRows, straddling55 })}`
+  );
+  assert(
+    findCheckInLockConflict(['55'], { start: '2027-04-30T22:00', end: '2027-05-01T01:00' }, straddlingRows)?.lock.name === 'Ngoài bố trí quầy' &&
+      findCheckInLockConflict(['55'], { start: '2027-05-01T00:00', end: '2027-05-01T02:00' }, straddlingRows) == null,
+    'a counter outside the layout in effect should block allocation until its layout starts'
+  );
+  assert(
+    buildCheckInBhsValue([22], straddlingRows, '2027-04-30T22:00') === 'CT01' &&
+      buildCheckInBhsValue([22], straddlingRows, '2027-05-01T02:00') === 'CT02' &&
+      findCheckInCounterTypeWarnings([22], { start: '2027-04-30T21:00', end: '2027-04-30T23:00' }, straddlingRows).length === 0 &&
+      findCheckInCounterTypeWarnings([22], { start: '2027-05-01T02:00', end: '2027-05-01T04:00' }, straddlingRows)[0]?.counterType === 'sbd',
+    'BHS and SBD warnings should resolve against the layout in effect at check-in time'
+  );
+  const allocateOn = (date) => allocateCheckInCounters({
+    record: { ...checkInRecord, date },
+    records: [],
+    modifications: new Map(),
+    settings: datedLayoutSettings,
+    roster: straddlingRows.map((row) => row.counter),
+    resources: straddlingRows,
+    startCounter: 21,
+  });
+  const allocatedBeforeExpansion = allocateOn('2027-04-30');
+  const allocatedAfterExpansion = allocateOn('2027-05-01');
+  assert(
+    allocatedBeforeExpansion.checkInAllocationMode === 'grouped' && allocatedBeforeExpansion.bhs === 'CT01' &&
+      allocatedAfterExpansion.checkInAllocationMode === 'broken' && allocatedAfterExpansion.bhs === 'CT01,CT02' &&
+      JSON.stringify(Object.keys(allocatedAfterExpansion.checkInCounterWindows ?? {})) === JSON.stringify(['N:21', 'N:22']),
+    `adjacent rows on different segments should allocate as separate counters, got ${JSON.stringify({ allocatedBeforeExpansion, allocatedAfterExpansion })}`
   );
   const bhsReshaped = reshapeCheckInAllocation({
     record: { ...checkInRecord, counter: [1, 'M1'], checkInAllocationMode: 'broken' },
@@ -6790,7 +6917,7 @@ async function run() {
       patchedDeleteView.unallocated.every((item) => item.record.id !== 'PROJECT-B'),
     `merged delete patch should remove bars and unallocated pool entries for the record, got ${JSON.stringify(patchedDeleteView)}`
   );
-  const pdfSettings = validateOperationalSettings({
+  const pdfSettings = validateOperationalSettings(withBaseLayout({
     aircraftGroups: [],
     counterAllocationRules: [{
       id: 'pdf-default',
@@ -6815,7 +6942,7 @@ async function run() {
     ],
     checkInCounterLocks: [],
     updatedAt: 1,
-  });
+  }));
   const pdfView = buildCheckInAllocationView({
     records: [
       { ...checkInRecord, id: 'PDF-A1', flightNumber: 'VJ901', rawFlightNumber: '901', counter: [1], checkInStart: '2026-05-08T04:30', checkInEnd: '2026-05-08T06:00' },
@@ -6914,7 +7041,7 @@ async function run() {
       { ...checkInRecord, id: 'PDF-WIDE-2', flightNumber: 'RS512', rawFlightNumber: '512', airline: 'RS', counter: [7], checkInStart: '2026-05-09T21:30', checkInEnd: '2026-05-09T23:30' },
     ],
     modifications: new Map(),
-    settings: validateOperationalSettings({
+    settings: validateOperationalSettings(withBaseLayout({
       aircraftGroups: [],
       counterAllocationRules: [],
       checkInCounters: pdfWideCounters,
@@ -6929,7 +7056,7 @@ async function run() {
       }],
       checkInCounterLocks: [],
       updatedAt: 1,
-    }),
+    })),
     range: { from: '2026-05-09T05:00', to: '2026-05-10T05:00' },
     selectedGroupIds: ['ct01'],
   });
@@ -8807,10 +8934,14 @@ async function run() {
     supabaseStoreSource.indexOf('async function writeFlightRecordCounters')
   );
   assert(
-    settingsWriteOrder.indexOf("clearTableRows('operational_checkin_counter_group_members'") <
-      settingsWriteOrder.indexOf("replaceTableRows('operational_checkin_counter_groups'") &&
-      settingsWriteOrder.indexOf("replaceTableRows('operational_checkin_counter_groups'") <
-      settingsWriteOrder.indexOf("upsertTableRows('operational_checkin_counter_group_members'") &&
+    settingsWriteOrder.indexOf("clearTableRows('operational_checkin_layout_members'") <
+      settingsWriteOrder.indexOf("clearTableRows('operational_checkin_layout_groups'") &&
+      settingsWriteOrder.indexOf("clearTableRows('operational_checkin_layout_groups'") <
+      settingsWriteOrder.indexOf("replaceTableRows('operational_checkin_layouts'") &&
+      settingsWriteOrder.indexOf("replaceTableRows('operational_checkin_layouts'") <
+      settingsWriteOrder.indexOf("upsertTableRows('operational_checkin_layout_groups'") &&
+      settingsWriteOrder.indexOf("upsertTableRows('operational_checkin_layout_groups'") <
+      settingsWriteOrder.indexOf("upsertTableRows('operational_checkin_layout_members'") &&
       settingsWriteOrder.indexOf("clearTableRows('operational_aircraft_group_types'") <
       settingsWriteOrder.indexOf("replaceTableRows('operational_aircraft_groups'") &&
       settingsWriteOrder.indexOf("replaceTableRows('operational_aircraft_groups'") <

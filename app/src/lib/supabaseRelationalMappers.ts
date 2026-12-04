@@ -1,7 +1,8 @@
 import type {
   AircraftGroup,
   AirlineColorSetting,
-  CheckInCounterGroup,
+  CheckInCounterLayout,
+  CheckInCounterType,
   CheckInCounterLock,
   CheckInCounterResource,
   CounterAllocationRule,
@@ -702,7 +703,7 @@ export function fromOperationalSettingsRows(input: {
   aircraftGroups: AircraftGroup[];
   counterAllocationRules: CounterAllocationRule[];
   checkInCounters: CheckInCounterResource[];
-  checkInCounterGroups: CheckInCounterGroup[];
+  checkInCounterLayouts: CheckInCounterLayout[];
   checkInCounterLocks: CheckInCounterLock[];
   gateResources: GateResource[];
   gateGroups: GateGroup[];
@@ -716,7 +717,7 @@ export function fromOperationalSettingsRows(input: {
     aircraftGroups: input.aircraftGroups,
     counterAllocationRules: input.counterAllocationRules,
     checkInCounters: input.checkInCounters,
-    checkInCounterGroups: input.checkInCounterGroups,
+    checkInCounterLayouts: input.checkInCounterLayouts,
     checkInCounterLocks: input.checkInCounterLocks,
     gateResources: input.gateResources,
     gateGroups: input.gateGroups,
@@ -794,20 +795,33 @@ export function toCheckInCounterRows(settings: OperationalSettings): Array<{ id:
   }));
 }
 
-export function toCheckInCounterGroupRows(settings: OperationalSettings): Array<{ id: string; name: string; bhs: string; sort_order: number; created_at: number; updated_at: number }> {
-  return validateOperationalSettings(settings).checkInCounterGroups.map((group) => ({
-    id: group.id,
-    name: group.name,
-    bhs: group.bhs,
-    sort_order: group.sortOrder,
-    created_at: group.createdAt,
-    updated_at: group.updatedAt,
+export function toCheckInLayoutRows(settings: OperationalSettings): Array<{ id: string; name: string; effective_from: string | null; note: string | null; created_at: number; updated_at: number }> {
+  return validateOperationalSettings(settings).checkInCounterLayouts.map((layout) => ({
+    id: layout.id,
+    name: layout.name,
+    effective_from: layout.effectiveFrom,
+    note: layout.note,
+    created_at: layout.createdAt,
+    updated_at: layout.updatedAt,
   }));
 }
 
-export function toCheckInCounterGroupMemberRows(settings: OperationalSettings): Array<{ group_id: string; counter_id: string; sort_order: number }> {
-  return validateOperationalSettings(settings).checkInCounterGroups.flatMap((group) =>
-    group.counterIds.map((counterId, index) => ({ group_id: group.id, counter_id: counterId, sort_order: index }))
+export function toCheckInLayoutGroupRows(settings: OperationalSettings): Array<{ layout_id: string; id: string; name: string; bhs: string; sort_order: number }> {
+  return validateOperationalSettings(settings).checkInCounterLayouts.flatMap((layout) =>
+    layout.groups.map((group) => ({ layout_id: layout.id, id: group.id, name: group.name, bhs: group.bhs, sort_order: group.sortOrder }))
+  );
+}
+
+export function toCheckInLayoutMemberRows(settings: OperationalSettings): Array<{ layout_id: string; counter_id: string; group_id: string | null; counter_type: CheckInCounterType; segment: string | null; sort_order: number }> {
+  return validateOperationalSettings(settings).checkInCounterLayouts.flatMap((layout) =>
+    layout.members.map((member) => ({
+      layout_id: layout.id,
+      counter_id: member.counterId,
+      group_id: member.groupId,
+      counter_type: member.counterType,
+      segment: member.segment,
+      sort_order: member.sortOrder,
+    }))
   );
 }
 
@@ -909,8 +923,9 @@ export function fromSettingsTableRows(input: {
     updated_at: number | null;
   }>;
   checkInCounterRows: Array<{ id: string; label: string | null; enabled: boolean | null; sort_order: number | null; created_at: number | null; updated_at: number | null }>;
-  checkInCounterGroupRows: Array<{ id: string; name: string | null; bhs: string | null; sort_order: number | null; created_at: number | null; updated_at: number | null }>;
-  checkInCounterGroupMemberRows: Array<{ group_id: string; counter_id: string | null; sort_order: number | null }>;
+  checkInLayoutRows: Array<{ id: string; name: string | null; effective_from: string | null; note: string | null; created_at: number | null; updated_at: number | null }>;
+  checkInLayoutGroupRows: Array<{ layout_id: string; id: string; name: string | null; bhs: string | null; sort_order: number | null }>;
+  checkInLayoutMemberRows: Array<{ layout_id: string; counter_id: string; group_id: string | null; counter_type: string | null; segment: string | null; sort_order: number | null }>;
   checkInCounterLockRows: Array<{ id: string; name: string | null; start_time: string | null; end_time: string | null; reason: string | null; enabled: boolean | null; created_at: number | null; updated_at: number | null }>;
   checkInCounterLockMemberRows: Array<{ lock_id: string; counter_id: string | null; sort_order: number | null }>;
   gateResourceRows: Array<{ id: string; label: string | null; enabled: boolean | null; sort_order: number | null; created_at: number | null; updated_at: number | null }>;
@@ -927,10 +942,25 @@ export function fromSettingsTableRows(input: {
     values.push(row.aircraft_type);
     groupTypeMap.set(row.group_id, values);
   }
-  const checkInGroupMemberMap = new Map<string, string[]>();
-  for (const row of [...input.checkInCounterGroupMemberRows].sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0))) {
-    if (!row.counter_id) continue;
-    checkInGroupMemberMap.set(row.group_id, [...(checkInGroupMemberMap.get(row.group_id) ?? []), row.counter_id]);
+  const layoutGroupMap = new Map<string, CheckInCounterLayout['groups']>();
+  for (const row of [...input.checkInLayoutGroupRows].sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0))) {
+    layoutGroupMap.set(row.layout_id, [
+      ...(layoutGroupMap.get(row.layout_id) ?? []),
+      { id: row.id, name: row.name ?? '', bhs: row.bhs ?? '', sortOrder: row.sort_order ?? 0 },
+    ]);
+  }
+  const layoutMemberMap = new Map<string, CheckInCounterLayout['members']>();
+  for (const row of [...input.checkInLayoutMemberRows].sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0))) {
+    layoutMemberMap.set(row.layout_id, [
+      ...(layoutMemberMap.get(row.layout_id) ?? []),
+      {
+        counterId: row.counter_id,
+        groupId: row.group_id,
+        counterType: (row.counter_type ?? 'traditional') as CheckInCounterType,
+        segment: row.segment,
+        sortOrder: row.sort_order ?? 0,
+      },
+    ]);
   }
   const checkInLockMemberMap = new Map<string, string[]>();
   for (const row of [...input.checkInCounterLockMemberRows].sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0))) {
@@ -981,12 +1011,13 @@ export function fromSettingsTableRows(input: {
       createdAt: row.created_at ?? 0,
       updatedAt: row.updated_at ?? 0,
     })),
-    checkInCounterGroups: input.checkInCounterGroupRows.map((row) => ({
+    checkInCounterLayouts: input.checkInLayoutRows.map((row) => ({
       id: row.id,
       name: row.name ?? '',
-      bhs: row.bhs ?? '',
-      counterIds: checkInGroupMemberMap.get(row.id) ?? [],
-      sortOrder: row.sort_order ?? 0,
+      effectiveFrom: row.effective_from,
+      note: row.note,
+      groups: layoutGroupMap.get(row.id) ?? [],
+      members: layoutMemberMap.get(row.id) ?? [],
       createdAt: row.created_at ?? 0,
       updatedAt: row.updated_at ?? 0,
     })),

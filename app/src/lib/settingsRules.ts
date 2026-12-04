@@ -1,7 +1,8 @@
 import type {
   AircraftGroup,
   AirlineColorSetting,
-  CheckInCounterGroup,
+  CheckInCounterLayout,
+  CheckInCounterType,
   CheckInCounterLock,
   CheckInCounterResource,
   CounterAllocationRule,
@@ -238,15 +239,34 @@ function normalizeCounterResource(counter: Partial<CheckInCounterResource>): Che
   };
 }
 
-function normalizeCounterGroup(group: Partial<CheckInCounterGroup>): CheckInCounterGroup {
+const CHECKIN_COUNTER_TYPES: CheckInCounterType[] = ['traditional', 'sbd', 'no_belt'];
+
+function normalizeNullableName(value: unknown): string | null {
+  const name = normalizeName(value);
+  return name ? name : null;
+}
+
+function normalizeCounterLayout(layout: Partial<CheckInCounterLayout>): CheckInCounterLayout {
   return {
-    id: String(group.id ?? '').trim(),
-    name: normalizeName(group.name),
-    bhs: normalizeName(group.bhs),
-    counterIds: normalizeUniqueIds(group.counterIds),
-    sortOrder: Number(group.sortOrder ?? 0),
-    createdAt: Number(group.createdAt ?? 0),
-    updatedAt: Number(group.updatedAt ?? group.createdAt ?? 0),
+    id: String(layout.id ?? '').trim(),
+    name: normalizeName(layout.name),
+    effectiveFrom: normalizeNullableName(layout.effectiveFrom),
+    note: normalizeNullableName(layout.note),
+    groups: (layout.groups ?? []).map((group) => ({
+      id: String(group.id ?? '').trim(),
+      name: normalizeName(group.name),
+      bhs: normalizeName(group.bhs),
+      sortOrder: Number(group.sortOrder ?? 0),
+    })),
+    members: (layout.members ?? []).map((member) => ({
+      counterId: String(member.counterId ?? '').trim(),
+      groupId: normalizeNullableName(member.groupId),
+      counterType: (member.counterType ?? 'traditional') as CheckInCounterType,
+      segment: normalizeNullableName(member.segment),
+      sortOrder: Number(member.sortOrder ?? 0),
+    })),
+    createdAt: Number(layout.createdAt ?? 0),
+    updatedAt: Number(layout.updatedAt ?? layout.createdAt ?? 0),
   };
 }
 
@@ -360,7 +380,7 @@ export function hydrateOperationalSettings(settings: SettingsInput): Operational
     aircraftGroups: settings?.aircraftGroups ?? [],
     counterAllocationRules: settings?.counterAllocationRules ?? [],
     checkInCounters: settings?.checkInCounters ?? [],
-    checkInCounterGroups: settings?.checkInCounterGroups ?? [],
+    checkInCounterLayouts: settings?.checkInCounterLayouts ?? [],
     checkInCounterLocks: settings?.checkInCounterLocks ?? [],
     gateResources: settings?.gateResources ?? DEFAULT_GATE_RESOURCES,
     gateGroups: settings?.gateGroups ?? DEFAULT_GATE_GROUPS,
@@ -377,7 +397,7 @@ export function validateOperationalSettings(settings: SettingsInput): Operationa
   const groups = (settings?.aircraftGroups ?? []).map((group) => normalizeGroup(group));
   const rules = (settings?.counterAllocationRules ?? []).map((rule) => normalizeRule(rule));
   const counters = (settings?.checkInCounters ?? []).map((counter) => normalizeCounterResource(counter));
-  const counterGroups = (settings?.checkInCounterGroups ?? []).map((group) => normalizeCounterGroup(group));
+  const counterLayouts = (settings?.checkInCounterLayouts ?? []).map((layout) => normalizeCounterLayout(layout));
   const counterLocks = (settings?.checkInCounterLocks ?? []).map((lock) => normalizeCounterLock(lock));
   const gates = (settings?.gateResources ?? []).map((gate) => normalizeGateResource(gate));
   const gateGroups = (settings?.gateGroups ?? []).map((group) => normalizeGateGroup(group));
@@ -461,28 +481,56 @@ export function validateOperationalSettings(settings: SettingsInput): Operationa
     }
   }
 
-  const counterGroupIds = new Set<string>();
-  const counterGroupNameKeys = new Set<string>();
-  const counterOwners = new Map<string, string>();
-  for (const group of counterGroups) {
-    if (!group.id) throw new Error('Counter group id is required.');
-    if (counterGroupIds.has(group.id)) throw new Error(`Duplicate counter group id ${group.id}.`);
-    counterGroupIds.add(group.id);
-    if (!group.name) throw new Error('Counter group name is required.');
-    const nameKey = group.name.toLowerCase();
-    if (counterGroupNameKeys.has(nameKey)) throw new Error('Counter group names must be unique.');
-    counterGroupNameKeys.add(nameKey);
-    if (!Number.isFinite(group.sortOrder) || !Number.isFinite(group.createdAt) || !Number.isFinite(group.updatedAt)) {
-      throw new Error(`Counter group ${group.name} numeric metadata must be finite numbers.`);
+  const layoutIds = new Set<string>();
+  const layoutStarts = new Set<string>();
+  for (const layout of counterLayouts) {
+    if (!layout.id) throw new Error('Counter layout id is required.');
+    if (layoutIds.has(layout.id)) throw new Error(`Duplicate counter layout id ${layout.id}.`);
+    layoutIds.add(layout.id);
+    if (!layout.name) throw new Error('Counter layout name is required.');
+    if (layout.effectiveFrom != null && parseSettingsDateTime(layout.effectiveFrom) == null) {
+      throw new Error(`Counter layout ${layout.name} start must use yyyy-mm-ddTHH:mm.`);
     }
-    for (const counterId of group.counterIds) {
-      if (!counterIds.has(counterId)) throw new Error(`Counter group ${group.name} references missing counter ${counterId}.`);
-      const previousGroup = counterOwners.get(counterId);
-      if (previousGroup && previousGroup !== group.id) {
-        throw new Error(`Counter ${counterId} may belong to only one counter group.`);
+    const startKey = layout.effectiveFrom ?? '';
+    if (layoutStarts.has(startKey)) {
+      throw new Error(layout.effectiveFrom == null
+        ? 'Only one base counter layout may have no start time.'
+        : `Two counter layouts start at ${layout.effectiveFrom}.`);
+    }
+    layoutStarts.add(startKey);
+    if (!Number.isFinite(layout.createdAt) || !Number.isFinite(layout.updatedAt)) {
+      throw new Error(`Counter layout ${layout.name} timestamps must be finite numbers.`);
+    }
+    const layoutGroupIds = new Set<string>();
+    const layoutGroupNames = new Set<string>();
+    for (const group of layout.groups) {
+      if (!group.id) throw new Error(`Counter layout ${layout.name} group id is required.`);
+      if (layoutGroupIds.has(group.id)) throw new Error(`Duplicate counter group id ${group.id} in layout ${layout.name}.`);
+      layoutGroupIds.add(group.id);
+      if (!group.name) throw new Error(`Counter group name is required in layout ${layout.name}.`);
+      const nameKey = group.name.toLowerCase();
+      if (layoutGroupNames.has(nameKey)) throw new Error(`Counter group names must be unique in layout ${layout.name}.`);
+      layoutGroupNames.add(nameKey);
+      if (!Number.isFinite(group.sortOrder)) throw new Error(`Counter group ${group.name} sortOrder must be a finite number.`);
+    }
+    const layoutCounterIds = new Set<string>();
+    for (const member of layout.members) {
+      if (!counterIds.has(member.counterId)) throw new Error(`Counter layout ${layout.name} references missing counter ${member.counterId}.`);
+      if (layoutCounterIds.has(member.counterId)) {
+        throw new Error(`Counter ${member.counterId} may appear only once in layout ${layout.name}.`);
       }
-      counterOwners.set(counterId, group.id);
+      layoutCounterIds.add(member.counterId);
+      if (member.groupId != null && !layoutGroupIds.has(member.groupId)) {
+        throw new Error(`Counter layout ${layout.name} references missing counter group ${member.groupId}.`);
+      }
+      if (!CHECKIN_COUNTER_TYPES.includes(member.counterType)) {
+        throw new Error(`Counter ${member.counterId} in layout ${layout.name} has unsupported type ${member.counterType}.`);
+      }
+      if (!Number.isFinite(member.sortOrder)) throw new Error(`Counter ${member.counterId} sortOrder must be a finite number.`);
     }
+  }
+  if (counterLayouts.length > 0 && !layoutStarts.has('')) {
+    throw new Error('Counter layouts require one base layout without a start time.');
   }
 
   const counterLockIds = new Set<string>();
@@ -593,7 +641,7 @@ export function validateOperationalSettings(settings: SettingsInput): Operationa
     aircraftGroups: groups,
     counterAllocationRules: rules,
     checkInCounters: counters,
-    checkInCounterGroups: counterGroups,
+    checkInCounterLayouts: counterLayouts,
     checkInCounterLocks: counterLocks,
     gateResources: gates,
     gateGroups,
@@ -673,7 +721,7 @@ export function removeAircraftGroupFromSettings(
     aircraftGroups: normalized.aircraftGroups.filter((group) => group.id !== groupId),
     counterAllocationRules: nextRules,
     checkInCounters: normalized.checkInCounters,
-    checkInCounterGroups: normalized.checkInCounterGroups,
+    checkInCounterLayouts: normalized.checkInCounterLayouts,
     checkInCounterLocks: normalized.checkInCounterLocks,
     gateResources: normalized.gateResources,
     gateGroups: normalized.gateGroups,

@@ -109,6 +109,7 @@ import { getSupabaseClient } from '@/lib/supabase';
 import { appendAuditLogEntry, createFlightActionAuditFromHistory } from '@/lib/auditLog';
 import { buildLoadProgress, type LoadProgress } from '@/lib/importProgress';
 import type { FlightModification, FlightRecord, OperationalSettings, Season } from '@/lib/types';
+import { findCheckInCounterTypeWarnings, type CheckInCounterResourceRow } from '@/lib/checkInCounterSettings';
 import { useAppDialog } from '../components/AppDialog';
 import { useExportNotifications } from '../components/ExportNotificationProvider';
 import { useCachedRouteActivity, useCachedRouteSearchParams } from '../components/RouteCacheContext';
@@ -259,6 +260,16 @@ function buildEffectiveRecord(record: FlightRecord, mod: FlightModification | un
   if (mod.action === 'deleted') return null;
   if (mod.action === 'added' && mod.addedLeg) return { ...record, ...mod.addedLeg } as FlightRecord;
   return { ...record, ...mod } as FlightRecord;
+}
+
+function describeCounterTypeWarnings(mod: FlightModification, resources: CheckInCounterResourceRow[]): string | null {
+  const counters = normalizeCheckInCounterList(mod.counter ?? undefined);
+  if (counters.length === 0 || !mod.checkInStart || !mod.checkInEnd) return null;
+  const warnings = findCheckInCounterTypeWarnings(counters, { start: mod.checkInStart, end: mod.checkInEnd }, resources);
+  if (warnings.length === 0) return null;
+  return warnings
+    .map((warning) => `Quầy ${displayCheckInCounter(warning.counter)} là ${warning.counterType === 'sbd' ? 'quầy SBD' : 'quầy không băng chuyền'} (bố trí ${warning.layoutName}).`)
+    .join('\n');
 }
 
 function formatBarTitle(label: string, start: string, end: string, counter?: CheckInCounter): string {
@@ -595,6 +606,14 @@ const CheckInResourceBarButton = memo(function CheckInResourceBarButton({
           title={`Xung đột khóa: ${lockConflict.lock.name}`}
         >
           lock
+        </span>
+      )}
+      {bar.typeWarning && (
+        <span
+          className="material-symbols-outlined pointer-events-none absolute bottom-0.5 right-7 text-[11px] text-tertiary"
+          title={bar.typeWarning.counterType === 'sbd' ? 'Quầy SBD' : 'Quầy không băng chuyền'}
+        >
+          warning
         </span>
       )}
       <button
@@ -2729,6 +2748,8 @@ function CheckInAllocationContent() {
         startCounter,
       });
       await commitOneModification(mod, `Đã phân bổ ${formatCheckInFlightLabel(record)} vào quầy ${displayCheckInCounter(startCounter)}`);
+      const typeWarning = describeCounterTypeWarnings(mod, view.resourceRows);
+      if (typeWarning) void showAlert({ title: 'Lưu ý loại quầy', message: typeWarning, tone: 'warning' });
     } catch (err) {
       void showAlert({ title: 'Phân bổ thất bại', message: formatUiError(err), tone: 'error' });
     }
@@ -2756,6 +2777,8 @@ function CheckInAllocationContent() {
         modifications: latestCheckInModificationsRef.current,
       });
       await commitOneModification(mod, `Đã di chuyển phân bổ quầy của ${formatCheckInFlightLabel(record)}`);
+      const typeWarning = describeCounterTypeWarnings(mod, view.resourceRows);
+      if (typeWarning) void showAlert({ title: 'Lưu ý loại quầy', message: typeWarning, tone: 'warning' });
     } catch (err) {
       void showAlert({ title: 'Di chuyển thất bại', message: formatUiError(err), tone: 'error' });
     }
@@ -3140,6 +3163,8 @@ function CheckInAllocationContent() {
         modifications: latestCheckInModificationsRef.current,
       });
       await commitOneModification(mod, `Đã thêm quầy cho ${formatCheckInFlightLabel(record)}`);
+      const typeWarning = describeCounterTypeWarnings(mod, view.resourceRows);
+      if (typeWarning) void showAlert({ title: 'Lưu ý loại quầy', message: typeWarning, tone: 'warning' });
     } catch (err) {
       void showAlert({ title: 'Thêm quầy thất bại', message: formatUiError(err), tone: 'error' });
     }
@@ -3838,6 +3863,14 @@ function CheckInAllocationContent() {
                                   title={hasActiveLocks ? activeLockNames : undefined}
                                 >
                                   <span className="min-w-0 truncate">{resource.label}</span>
+                                  {resource.counterType !== 'traditional' && (
+                                    <span
+                                      className="shrink-0 rounded bg-tertiary-container px-1 text-[9px] font-bold text-on-tertiary-container"
+                                      title={resource.counterType === 'sbd' ? 'Quầy SBD' : 'Quầy không băng chuyền'}
+                                    >
+                                      {resource.counterType === 'sbd' ? 'SBD' : 'KBC'}
+                                    </span>
+                                  )}
                                   {hasActiveLocks && (
                                     <span className="material-symbols-outlined text-[15px]" title={activeLockNames}>
                                       lock
@@ -3850,6 +3883,14 @@ function CheckInAllocationContent() {
                                   style={{ width: timeline.width }}
                                 >
                                   <TimelineGridBackground ticks={timeline.ticks} />
+                                  {resource.unavailableSpans.map((span) => (
+                                    <div
+                                      key={span.start}
+                                      className="pointer-events-none absolute inset-y-0 bg-[repeating-linear-gradient(135deg,rgba(100,116,139,0.18)_0,rgba(100,116,139,0.18)_6px,transparent_6px,transparent_12px)]"
+                                      style={{ left: `${span.leftPercent}%`, width: `${span.widthPercent}%` }}
+                                      title="Chưa khai thác trong bố trí quầy này"
+                                    />
+                                  ))}
                                   {bars.map(renderResourceBar)}
                                 </div>
                               </div>
