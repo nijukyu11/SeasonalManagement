@@ -108,8 +108,8 @@ import {
 import { getSupabaseClient } from '@/lib/supabase';
 import { appendAuditLogEntry, createFlightActionAuditFromHistory } from '@/lib/auditLog';
 import { buildLoadProgress, type LoadProgress } from '@/lib/importProgress';
-import type { FlightModification, FlightRecord, OperationalSettings, Season } from '@/lib/types';
-import { findCheckInCounterTypeWarnings, type CheckInCounterResourceRow } from '@/lib/checkInCounterSettings';
+import type { CheckInCounterType, FlightModification, FlightRecord, OperationalSettings, Season } from '@/lib/types';
+import { CHECKIN_COUNTER_TYPE_STYLES, findCheckInCounterTypeWarnings, type CheckInCounterResourceRow } from '@/lib/checkInCounterSettings';
 import { useAppDialog } from '../components/AppDialog';
 import { useExportNotifications } from '../components/ExportNotificationProvider';
 import { useCachedRouteActivity, useCachedRouteSearchParams } from '../components/RouteCacheContext';
@@ -610,8 +610,8 @@ const CheckInResourceBarButton = memo(function CheckInResourceBarButton({
       )}
       {bar.typeWarning && (
         <span
-          className="material-symbols-outlined pointer-events-none absolute bottom-0.5 right-7 text-[11px] text-tertiary"
-          title={bar.typeWarning.counterType === 'sbd' ? 'Quầy SBD' : 'Quầy không băng chuyền'}
+          className={`material-symbols-outlined pointer-events-none absolute bottom-0.5 right-7 rounded-full text-[11px] leading-none ${CHECKIN_COUNTER_TYPE_STYLES[bar.typeWarning.counterType].badgeClass}`}
+          title={CHECKIN_COUNTER_TYPE_STYLES[bar.typeWarning.counterType].title}
         >
           warning
         </span>
@@ -757,11 +757,17 @@ function shouldIgnoreCheckInUndoShortcut(target: EventTarget | null): boolean {
   return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT';
 }
 
-function getResourceRowStripeClass(rowIndex: number, isDropTarget: boolean) {
+function getResourceRowStripeClass(rowIndex: number, isDropTarget: boolean, counterType: CheckInCounterType) {
   if (isDropTarget) {
     return {
       rowStripeClass: 'bg-primary-container/25',
       labelStripeClass: 'bg-primary-container/35',
+    };
+  }
+  if (counterType !== 'traditional') {
+    return {
+      rowStripeClass: CHECKIN_COUNTER_TYPE_STYLES[counterType].rowClass,
+      labelStripeClass: CHECKIN_COUNTER_TYPE_STYLES[counterType].labelCellClass,
     };
   }
   const isEvenRow = rowIndex % 2 === 0;
@@ -3815,8 +3821,13 @@ function CheckInAllocationContent() {
                         <span className="material-symbols-outlined text-[17px]">countertops</span>
                         Lưới quầy
                       </div>
-                      <div className="flex h-full shrink-0 items-center px-3 text-xs font-data-tabular text-on-surface-variant" style={{ width: timeline.width }}>
-                        {displayAllocationView.resourceRows.length} quầy
+                      <div className="flex h-full shrink-0 items-center gap-3 px-3 text-xs font-data-tabular text-on-surface-variant" style={{ width: timeline.width }}>
+                        <span>{displayAllocationView.resourceRows.length} quầy</span>
+                        {(['sbd', 'no_belt'] as const).filter((type) => displayAllocationView.resourceRows.some((row) => row.counterType === type)).map((type) => (
+                          <span key={type} className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${CHECKIN_COUNTER_TYPE_STYLES[type].badgeClass}`}>
+                            {CHECKIN_COUNTER_TYPE_STYLES[type].legend}
+                          </span>
+                        ))}
                       </div>
                     </div>
                     {displayAllocationView.resourceSections.map((section) => {
@@ -3848,7 +3859,7 @@ function CheckInAllocationContent() {
                             const isDropTarget = activeDropRowIndex != null &&
                               rowIndex >= activeDropRowIndex &&
                               rowIndex < activeDropRowIndex + activeDropSpan;
-                            const { rowStripeClass, labelStripeClass } = getResourceRowStripeClass(rowIndex, isDropTarget);
+                            const { rowStripeClass, labelStripeClass } = getResourceRowStripeClass(rowIndex, isDropTarget, resource.counterType);
                             const hasActiveLocks = resource.activeLocks.length > 0;
                             const activeLockNames = resource.activeLocks.map((activeLock) => activeLock.lock.name).join(', ');
                             return (
@@ -3865,10 +3876,10 @@ function CheckInAllocationContent() {
                                   <span className="min-w-0 truncate">{resource.label}</span>
                                   {resource.counterType !== 'traditional' && (
                                     <span
-                                      className="shrink-0 rounded bg-tertiary-container px-1 text-[9px] font-bold text-on-tertiary-container"
-                                      title={resource.counterType === 'sbd' ? 'Quầy SBD' : 'Quầy không băng chuyền'}
+                                      className={`shrink-0 rounded px-1 text-[9px] font-bold ${CHECKIN_COUNTER_TYPE_STYLES[resource.counterType].badgeClass}`}
+                                      title={CHECKIN_COUNTER_TYPE_STYLES[resource.counterType].title}
                                     >
-                                      {resource.counterType === 'sbd' ? 'SBD' : 'KBC'}
+                                      {CHECKIN_COUNTER_TYPE_STYLES[resource.counterType].shortLabel}
                                     </span>
                                   )}
                                   {hasActiveLocks && (

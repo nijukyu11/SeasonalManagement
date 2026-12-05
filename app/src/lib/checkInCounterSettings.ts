@@ -9,6 +9,36 @@ import type {
   OperationalSettings,
 } from './types';
 
+/** Labels and colours for non-traditional counters, shared by Settings and the Check-in grid. */
+export const CHECKIN_COUNTER_TYPE_STYLES: Record<Exclude<CheckInCounterType, 'traditional'>, {
+  label: string;
+  shortLabel: string;
+  title: string;
+  legend: string;
+  badgeClass: string;
+  rowClass: string;
+  labelCellClass: string;
+}> = {
+  sbd: {
+    label: 'SBD',
+    shortLabel: 'SBD',
+    title: 'Quầy SBD',
+    legend: 'Quầy SBD',
+    badgeClass: 'border border-yellow-300 bg-yellow-100 text-yellow-900',
+    rowClass: 'bg-yellow-50 dark:bg-yellow-950/30',
+    labelCellClass: 'bg-yellow-100 dark:bg-yellow-950/60',
+  },
+  no_belt: {
+    label: 'Không băng chuyền',
+    shortLabel: 'KBC',
+    title: 'Quầy không băng chuyền',
+    legend: 'KBC = Quầy không băng chuyền',
+    badgeClass: 'border border-violet-300 bg-violet-100 text-violet-900',
+    rowClass: 'bg-violet-50 dark:bg-violet-950/30',
+    labelCellClass: 'bg-violet-100 dark:bg-violet-950/60',
+  },
+};
+
 export interface ParsedCheckInCounterInput {
   label: string;
 }

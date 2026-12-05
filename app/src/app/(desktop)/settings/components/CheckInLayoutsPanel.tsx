@@ -12,6 +12,7 @@ import {
   updateCheckInLayout,
   updateCheckInLayoutGroup,
 } from '@/lib/settingsPageActions';
+import { CHECKIN_COUNTER_TYPE_STYLES } from '@/lib/checkInCounterSettings';
 import type { CheckInCounterLayout, CheckInCounterType, OperationalSettings } from '@/lib/types';
 import { DeleteIconButton } from './SettingsTabControls';
 
@@ -29,8 +30,8 @@ type CheckInLayoutsPanelProps = {
 
 const TYPE_LABELS: Record<CheckInCounterType, string> = {
   traditional: 'Truyền thống',
-  sbd: 'SBD',
-  no_belt: 'Không băng chuyền',
+  sbd: CHECKIN_COUNTER_TYPE_STYLES.sbd.label,
+  no_belt: CHECKIN_COUNTER_TYPE_STYLES.no_belt.label,
 };
 
 const INPUT_CLASS = 'rounded-lg border border-outline-variant bg-surface px-3 py-2 text-sm focus:border-primary focus:outline-none';
@@ -269,10 +270,10 @@ export default function CheckInLayoutsPanel({ settings, applyLayoutChange, confi
                 )}
                 <div className="flex flex-wrap gap-2">
                   {members.map((member) => (
-                    <span key={member.counterId} className="inline-flex items-center gap-1 rounded-lg border border-outline-variant px-2 py-1 text-sm">
+                    <span key={member.counterId} className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-sm ${member.counterType === 'traditional' ? 'border border-outline-variant' : CHECKIN_COUNTER_TYPE_STYLES[member.counterType].badgeClass}`}>
                       <span className="font-semibold">{counterLabels.get(member.counterId) ?? member.counterId}</span>
                       {member.segment && <span className="text-xs text-on-surface-variant">{member.segment}</span>}
-                      {member.counterType !== 'traditional' && <span className="rounded bg-tertiary-container px-1 text-[10px] font-bold text-on-tertiary-container">{TYPE_LABELS[member.counterType]}</span>}
+                      {member.counterType !== 'traditional' && <span className="text-[10px] font-bold">{CHECKIN_COUNTER_TYPE_STYLES[member.counterType].shortLabel}</span>}
                       <button
                         type="button"
                         aria-label={`Bỏ quầy ${counterLabels.get(member.counterId) ?? member.counterId} khỏi bố trí`}
