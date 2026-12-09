@@ -484,8 +484,9 @@ export default function SeasonalPublishModal({
                       const flight = typeof d.draftId === 'string' ? diagnosticFlights.get(d.draftId) : undefined;
                       const label = d.code === 'OPERATIONAL_KEY_COLLISION' ? 'Trùng chuyến' : formatUiValue(d.code, 'code');
                       if (flight) {
-                        const day = String(d.operationalDate || flight.operationalDate || flight.date).split('-').reverse().join('/');
-                        return <li key={i}>{label}: <strong>{formatFlightNumber(flight.airline, flight.flightNumber)}</strong> · {flight.type === 'D' ? 'Đi' : 'Đến'} {flight.route} · {day} · {flight.scheduledTime || flight.schedule}</li>;
+                        const operatingDate = String(d.operationalDate || flight.operationalDate || flight.date);
+                        const scheduledDate = flight.scheduledDate || flight.date || operatingDate;
+                        return <li key={i}>{label}: <strong>{formatFlightNumber(flight.airline, flight.flightNumber)}</strong> · {flight.type === 'D' ? 'Đi' : 'Đến'} {flight.route} · {scheduledDate.split('-').reverse().join('/')} · {flight.scheduledTime || flight.schedule}{scheduledDate !== operatingDate && ` (ngày vận hành ${operatingDate.split('-').reverse().join('/')})`}</li>;
                       }
                       return <li key={i}>{label}: {String(d.flightKey || d.operationalDate || d.draftId || formatUiRecord(d))}</li>;
                     })}
