@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useId, useRef } from 'react';
+import { useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
 import {
   previewSeasonalPublishV1,
   getSeasonalPublishPreviewPageV1,
@@ -16,6 +16,7 @@ import {
   formatFlightNumber,
 } from '@/lib/seasonalDiffFormatters';
 import { formatUiError, formatUiRecord, formatUiValue } from '@/lib/uiDisplayText';
+import type { FlightRecord } from '@/lib/types';
 import type {
   SeasonalPublishPreviewResult,
   SeasonalPublishCommitResult,
@@ -27,6 +28,7 @@ interface SeasonalPublishModalProps {
   isOpen: boolean;
   seasonId: string;
   seasonCode: string;
+  flightRecords: readonly FlightRecord[];
   onClose: () => void;
 }
 
@@ -34,6 +36,7 @@ export default function SeasonalPublishModal({
   isOpen,
   seasonId,
   seasonCode,
+  flightRecords,
   onClose,
 }: SeasonalPublishModalProps) {
   const [stage, setStage] = useState<'loading' | 'preview' | 'committing' | 'committed' | 'error'>('loading');
@@ -54,6 +57,13 @@ export default function SeasonalPublishModal({
   const committing = useRef(false);
   const [notes, setNotes] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const diagnosticFlights = useMemo(() => {
+    const byId = new Map<string, FlightRecord>();
+    if (previewResult?.preview.diagnostics.some(d => typeof d.draftId === 'string')) {
+      for (const record of flightRecords) byId.set(record.draftId || record.id, record);
+    }
+    return byId;
+  }, [previewResult, flightRecords]);
   const [isStale, setIsStale] = useState(false);
   const [commitResult, setCommitResult] = useState<SeasonalPublishCommitResult | null>(null);
   const notesId = useId();
@@ -470,10 +480,15 @@ export default function SeasonalPublishModal({
                 <div className="rounded-lg border border-error/30 bg-error/5 p-3 text-xs text-error space-y-1">
                   <div className="font-bold">Cảnh báo / Điều kiện chặn công bố ({preview.diagnostics.length}):</div>
                   <ul className="list-disc pl-4 space-y-0.5 max-h-24 overflow-y-auto">
-                    {preview.diagnostics.slice(0, 10).map((d, i) => (
-                      <li key={i}>{d.code ? formatUiValue(d.code, 'code') : 'Cảnh báo'}: {d.flightKey || d.draftId ? String(d.flightKey || d.draftId) : formatUiRecord(d)}</li>
-                    ))}
-                    {preview.diagnostics.length > 10 && <li>...và {preview.diagnostics.length - 10} cảnh báo khác</li>}
+                    {preview.diagnostics.map((d, i) => {
+                      const flight = typeof d.draftId === 'string' ? diagnosticFlights.get(d.draftId) : undefined;
+                      const label = d.code === 'OPERATIONAL_KEY_COLLISION' ? 'Trùng chuyến' : formatUiValue(d.code, 'code');
+                      if (flight) {
+                        const day = String(d.operationalDate || flight.operationalDate || flight.date).split('-').reverse().join('/');
+                        return <li key={i}>{label}: <strong>{formatFlightNumber(flight.airline, flight.flightNumber)}</strong> · {flight.type === 'D' ? 'Đi' : 'Đến'} {flight.route} · {day} · {flight.scheduledTime || flight.schedule}</li>;
+                      }
+                      return <li key={i}>{label}: {String(d.flightKey || d.operationalDate || d.draftId || formatUiRecord(d))}</li>;
+                    })}
                   </ul>
                 </div>
               )}

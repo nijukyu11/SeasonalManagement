@@ -2758,6 +2758,7 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
         {season && isSeasonalPlanningV1Enabled() && (
           <SeasonalPublishModal
             isOpen={isPublishModalOpen && canWriteSeasonal}
+            flightRecords={flightRecords}
             seasonId={season.id}
             seasonCode={season.seasonCode || season.code || ''}
             onClose={() => setIsPublishModalOpen(false)}

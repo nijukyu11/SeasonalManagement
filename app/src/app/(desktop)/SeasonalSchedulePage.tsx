@@ -3787,6 +3787,7 @@ export default function HomePage() {
       {activeSeason && isSeasonalPlanningV1Enabled() && (
         <SeasonalPublishModal
           isOpen={isPublishModalOpen && canWriteSeasonal}
+          flightRecords={flightRecords}
           seasonId={activeSeason.id}
           seasonCode={activeSeason.seasonCode || activeSeason.code || ''}
           onClose={() => setIsPublishModalOpen(false)}
