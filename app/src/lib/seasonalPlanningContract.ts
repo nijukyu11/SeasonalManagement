@@ -139,6 +139,8 @@ export interface SeasonalPublishPreviewPayload {
   planningCounts: SeasonalPublishPreviewPlanningCounts;
   operationalCounts: SeasonalPublishPreviewOperationalCounts;
   operationalImpactCounts?: SeasonalPublishPreviewOperationalImpactCounts;
+  manualAdoptionCount?: number;
+  nextSeasonSkippedDays?: string[];
   requiresOperationalAcknowledgement?: boolean;
   publishKind?: 'release' | 'reapply' | 'noop';
   diagnostics: Array<{ code: string; [key: string]: unknown }>;

@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { openM0FixtureDb, seedM0OperatorsAndSeasons, seasonalRow } from './seasonal_operational_separation_fixture.mjs';
+const ctx = await openM0FixtureDb();
+const { db, asAdmin, asWriter } = ctx;
+const first = async (q, args = []) => (await db.query(q, args)).rows[0];
+try {
+  await seedM0OperatorsAndSeasons(ctx);
+  const { d1, d2 } = await first("select (current_date+400)::text d1,(current_date+401)::text d2");
+  await asWriter();
+  const req = randomUUID();
+  const staged = (await first('select public.stage_seasonal_draft_import_v1($1) j',[JSON.stringify({requestId:req,checksum:req,seasonCode:'W99',expectedRevision:'0',fileName:'adopt.xlsx',sourceRows:[seasonalRow({rowIndex:1,effective:d1,discontinue:d2,arrFlight:'701',arrRoute:'TPE',sta:'12:55'})]})])).j;
+  const season = (await first('select public.commit_seasonal_draft_import_v1($1,$2) j',[staged.batchId,staged.previewHash])).j.seasonId;
+  await asAdmin();
+  await db.query("insert into public.seasons(id,season_code,name,file_name,uploaded_at,effective_start,effective_end,total_legs,total_source_rows,data_version) values('ownership-next','S00','next','',0,$1,$1,0,0,0)",[d2]);
+  const manual = (await first("insert into public.operational_flight_legs(leg_key,operational_date,scheduled_date,scheduled_time,side,airline,flight_number,source_type,route,gate,pax,counter_token) values ('A'||chr(31)||$1::date::text||chr(31)||'JX'||chr(31)||'JX701',$1,$1,'11:55','ARR','JX','JX701','operational_manual','TPE',9,42,'C8') returning leg_id",[d1])).leg_id;
+  await db.query("insert into public.operational_leg_counters values ($1,'T1',0,'C8')",[manual]);
+  const preview = async () => (await first('select public.preview_seasonal_publish_v1($1,$2) j',[season,randomUUID()])).j;
+  const publish = async (p,ack) => (await first('select public.commit_seasonal_publish_v1($1,$2,$3,null,$4) j',[season,p.previewId,p.previewHash,ack])).j;
+  await asWriter();
+  const p = await preview();
+  assert.equal(p.status,'ready'); assert.equal(p.preview.manualAdoptionCount,1); assert.deepEqual(p.preview.nextSeasonSkippedDays,[d2]); assert.equal(p.preview.operationalCounts.write,1);
+  await assert.rejects(()=>publish(p,false),e=>e.code==='40001');
+  assert.equal((await publish(p,true)).status,'committed');
+  await asAdmin();
+  assert.deepEqual(await first('select scheduled_time::text,gate,pax,counter_token,source_type,source_season_id from public.operational_flight_legs where leg_id=$1',[manual]),{scheduled_time:'12:55:00',gate:9,pax:42,counter_token:'C8',source_type:'published_seasonal',source_season_id:season});
+  assert.equal((await first('select count(*)::int n from public.operational_leg_counters where leg_id=$1',[manual])).n,1);
+  await asWriter(); const repeat = await preview(); assert.equal(repeat.preview.publishKind,'noop'); assert.equal(repeat.preview.manualAdoptionCount,0);
+  console.log('Manual adoption, acknowledgement, resource persistence, season cutoff and repeat noop passed');
+} finally { await db.close(); }

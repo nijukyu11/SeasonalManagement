@@ -375,6 +375,8 @@ export default function SeasonalPublishModal({
                   <div className="mt-0.5 text-[11px] text-on-surface-variant">Giữ nguyên 100%, không ghi đè</div>
                 </div>
               </div>
+              {Boolean(preview.manualAdoptionCount) && <p className="text-sm text-on-surface">Đổi lịch trên chuyến vận hành hiện có: <strong>{preview.manualAdoptionCount} chuyến</strong> (đã tính trong số ghi đè).</p>}
+              {Boolean(preview.nextSeasonSkippedDays?.length) && <p className="text-sm text-on-surface">Giữ nguyên lịch mùa kế tiếp, không ghi hoặc thu hồi: <strong>{formatDayRanges(preview.nextSeasonSkippedDays ?? []).join(', ')}</strong>.</p>}
 
               {/* Publish Kind Explanation Banner */}
               {preview.publishKind === 'noop' && (
