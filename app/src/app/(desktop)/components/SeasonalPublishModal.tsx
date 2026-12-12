@@ -53,6 +53,8 @@ export default function SeasonalPublishModal({
   const [impactError, setImpactError] = useState<string | null>(null);
   const [acknowledgedOperational, setAcknowledgedOperational] = useState(false);
   const [acknowledgedHash, setAcknowledgedHash] = useState<string | null>(null);
+  const [confirmedAdoptions, setConfirmedAdoptions] = useState<string[]>([]);
+  const missingConfirmation = previewResult?.preview.adoptionConflicts?.some(c => !confirmedAdoptions.includes(c.draftId));
   const requestGeneration = useRef(0);
   const committing = useRef(false);
   const [notes, setNotes] = useState('');
@@ -79,6 +81,7 @@ export default function SeasonalPublishModal({
     setImpactError(null);
     setAcknowledgedOperational(false);
     setAcknowledgedHash(null);
+    setConfirmedAdoptions([]);
     setErrorMessage(null);
     setIsStale(false);
     setDiffLoading(true);
@@ -217,6 +220,7 @@ export default function SeasonalPublishModal({
     if (!previewResult || previewResult.status !== 'ready' || stage !== 'preview' || isStale || diffLoading || impactLoading || Boolean(diffError) || Boolean(impactError) || committing.current) return;
     if (previewResult.preview.publishKind === 'noop') return;
     if (previewResult.preview.requiresOperationalAcknowledgement && (!acknowledgedOperational || acknowledgedHash !== previewResult.previewHash)) return;
+    if (missingConfirmation) return;
     committing.current = true;
     setStage('committing');
     setErrorMessage(null);
@@ -227,6 +231,7 @@ export default function SeasonalPublishModal({
         previewHash: previewResult.previewHash,
         notes,
         acknowledgeOperational: Boolean(acknowledgedOperational),
+        confirmedAdoptions,
       });
       const publishedDates = previewResult.preview.publishableDays ?? [];
       if (publishedDates.length > 0) {
@@ -376,6 +381,25 @@ export default function SeasonalPublishModal({
                 </div>
               </div>
               {Boolean(preview.manualAdoptionCount) && <p className="text-sm text-on-surface">Đổi lịch trên chuyến vận hành hiện có: <strong>{preview.manualAdoptionCount} chuyến</strong> (đã tính trong số ghi đè).</p>}
+              {Boolean(preview.adoptionConflicts?.length) && (
+                <fieldset disabled={isBlocked || isStale || stage === 'committing'} className="space-y-2 rounded-lg border border-amber-500 p-3 text-sm">
+                  <legend className="px-1 font-semibold">Xác nhận từng thay đổi trên lịch vận hành</legend>
+                  {preview.adoptionConflicts?.map(c => (
+                    <label key={c.draftId} className="flex items-start gap-2">
+                      <input type="checkbox" className="mt-1" checked={confirmedAdoptions.includes(c.draftId)}
+                        onChange={e => {
+                          const checked = e.target.checked;
+                          setConfirmedAdoptions(ids => checked ? [...ids, c.draftId] : ids.filter(id => id !== c.draftId));
+                        }} />
+                      <span>
+                        <strong>{c.flightNumber} · {c.operationalDate}</strong>
+                        {c.routeChanged && <span className="block">Đổi chặng: {c.oldRoute} → {c.newRoute}</span>}
+                        {c.partnerChanged && <span className="block">Tháo cặp với {c.oldPartner} ({c.oldPartnerDate}){c.newPartner ? `, ghép với ${c.newPartner} (${c.newPartnerDate})` : ', giữ chuyến độc lập'}</span>}
+                      </span>
+                    </label>
+                  ))}
+                </fieldset>
+              )}
               {Boolean(preview.nextSeasonSkippedDays?.length) && <p className="text-sm text-on-surface">Giữ nguyên lịch mùa kế tiếp, không ghi hoặc thu hồi: <strong>{formatDayRanges(preview.nextSeasonSkippedDays ?? []).join(', ')}</strong>.</p>}
 
               {/* Publish Kind Explanation Banner */}
@@ -740,7 +764,7 @@ export default function SeasonalPublishModal({
             {(() => {
               const isNoop = preview?.publishKind === 'noop';
               const isAckRequiredAndMissing = Boolean(preview?.requiresOperationalAcknowledgement) && (!acknowledgedOperational || acknowledgedHash !== previewResult?.previewHash);
-              const canCommit = !isBlocked && !isStale && !diffLoading && !impactLoading && !Boolean(diffError) && !Boolean(impactError) && stage !== 'committing' && !isNoop && !isAckRequiredAndMissing;
+              const canCommit = !isBlocked && !isStale && !diffLoading && !impactLoading && !Boolean(diffError) && !Boolean(impactError) && stage !== 'committing' && !isNoop && !isAckRequiredAndMissing && !missingConfirmation;
               const commitButtonLabel = stage === 'committing'
                 ? 'Đang công bố...'
                 : isBlocked

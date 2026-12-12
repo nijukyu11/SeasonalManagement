@@ -1726,6 +1726,7 @@ export const supabaseStore: RemoteStore = {
     previewHash: string;
     notes?: string;
     acknowledgeOperational?: boolean;
+    confirmedAdoptions?: string[];
   }): Promise<SeasonalPublishCommitResult> {
     const response = await client().rpc('commit_seasonal_publish_v1', {
       p_season_id: input.seasonId,
@@ -1733,6 +1734,7 @@ export const supabaseStore: RemoteStore = {
       p_preview_hash: input.previewHash,
       p_notes: input.notes ?? '',
       p_acknowledge_operational: Boolean(input.acknowledgeOperational),
+      ...(input.confirmedAdoptions?.length ? { p_confirmed_adoptions: input.confirmedAdoptions } : {}),
     });
     return assertOk(response, 'commit seasonal publish V1') as SeasonalPublishCommitResult;
   },

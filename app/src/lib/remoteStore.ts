@@ -320,6 +320,7 @@ export interface RemoteStore {
     previewHash: string;
     notes?: string;
     acknowledgeOperational?: boolean;
+    confirmedAdoptions?: string[];
   }): Promise<SeasonalPublishCommitResult>;
   getSeasonalPublishOperationalImpactPageV1?(input: {
     previewId: string;
@@ -1057,6 +1058,7 @@ export async function commitSeasonalPublishV1(
     previewHash: string;
     notes?: string;
     acknowledgeOperational?: boolean;
+    confirmedAdoptions?: string[];
   },
   options: OperatorSessionRemoteOptions = { operatorSessionEpoch: getOperatorSessionEpoch() },
 ): Promise<SeasonalPublishCommitResult> {

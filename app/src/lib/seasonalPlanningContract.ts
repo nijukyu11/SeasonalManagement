@@ -140,6 +140,19 @@ export interface SeasonalPublishPreviewPayload {
   operationalCounts: SeasonalPublishPreviewOperationalCounts;
   operationalImpactCounts?: SeasonalPublishPreviewOperationalImpactCounts;
   manualAdoptionCount?: number;
+  adoptionConflicts?: Array<{
+    draftId: string;
+    operationalDate: string;
+    flightNumber: string;
+    routeChanged: boolean;
+    oldRoute: string;
+    newRoute: string;
+    partnerChanged: boolean;
+    oldPartner: string | null;
+    oldPartnerDate: string | null;
+    newPartner: string | null;
+    newPartnerDate: string | null;
+  }>;
   nextSeasonSkippedDays?: string[];
   requiresOperationalAcknowledgement?: boolean;
   publishKind?: 'release' | 'reapply' | 'noop';

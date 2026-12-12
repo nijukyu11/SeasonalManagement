@@ -22,7 +22,12 @@ try {
   await asWriter();
   await db.query("select public.run_seasonal_operational_backfill_v1('2026-10-01',$1::uuid)", [M0_FIXTURE.writerId]);
 
-  const dates = await row("select ((now() at time zone 'Asia/Ho_Chi_Minh')::date+2)::text d1,((now() at time zone 'Asia/Ho_Chi_Minh')::date+3)::text d2");
+  // Keep the test season after all seeded starts so neither day is skipped at a season boundary.
+  const dates = await row(`
+    select (anchor + 2)::text d1, (anchor + 3)::text d2
+    from (select greatest((now() at time zone 'Asia/Ho_Chi_Minh')::date, max(effective_start::date)) as anchor
+          from public.seasons) seeded
+  `);
   const season = 'season-publish-safety';
   await asAdmin();
   await db.query(

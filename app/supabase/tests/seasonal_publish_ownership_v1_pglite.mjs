@@ -17,8 +17,64 @@ try {
   await db.query("insert into public.operational_leg_counters values ($1,'T1',0,'C8')",[manual]);
   const preview = async () => (await first('select public.preview_seasonal_publish_v1($1,$2) j',[season,randomUUID()])).j;
   const publish = async (p,ack) => (await first('select public.commit_seasonal_publish_v1($1,$2,$3,null,$4) j',[season,p.previewId,p.previewHash,ack])).j;
+  const confirm = async (p,ids) => (await first('select public.commit_seasonal_publish_v1($1,$2,$3,null,true,$4::text[]) j',[season,p.previewId,p.previewHash,ids])).j;
+  for (const mode of ['route','partner','both','compatible','overnight']) {
+    await db.exec('begin');
+    const routeChanged = mode==='route' || mode==='both';
+    const partnerChanged = mode==='partner' || mode==='both';
+    if (routeChanged) await db.query("update public.operational_flight_legs set route='KIX' where leg_id=$1",[manual]);
+    let peer;
+    if (partnerChanged || mode==='compatible') {
+      peer = (await first(`insert into public.operational_flight_legs(leg_key,operational_date,scheduled_date,scheduled_time,side,airline,flight_number,source_type,route)
+        values ('D'||chr(31)||$1::date::text||chr(31)||'JX'||chr(31)||'JX702',$1,$1,'14:00','DEP','JX','JX702','operational_manual','TPE') returning leg_id`,[d1])).leg_id;
+      await db.query(`update public.operational_flight_legs set linked_leg_id=case when leg_id=$1 then $2::uuid else $1 end,
+        turnaround_id='pair',link_type='sameday',pair_anchor_date=$3 where leg_id in ($1,$2)`,[manual,peer,d1]);
+    }
+    const newPartner = mode==='compatible' ? 'JX702' : 'JX703';
+    if (mode!=='route') {
+      const {draft_id:arrival}=await first("select draft_id from public.seasonal_flight_drafts where season_id=$1 and date=$2",[season,d1]);
+      const pair={turnaround_id:'plan-pair',link_type:mode==='overnight'?'overnight':'sameday',pair_anchor_date:d1};
+      await db.query(`update public.seasonal_flight_drafts set linked_draft_id='paired-dep',turnaround_id='plan-pair',link_type=$3,pair_anchor_date=$4
+        where season_id=$1 and draft_id=$2`,[season,arrival,pair.link_type,d1]);
+      await db.query(`insert into public.seasonal_flight_drafts select (jsonb_populate_record(f,$3::jsonb)).*
+        from public.seasonal_flight_drafts f where season_id=$1 and draft_id=$2`,[season,arrival,JSON.stringify({...pair,
+        draft_id:'paired-dep',type:'D',flight_number:newPartner,linked_draft_id:arrival,scheduled_date:mode==='overnight'?d2:d1,
+        date:mode==='overnight'?d2:d1,operational_date:d1,schedule:mode==='overnight'?'00:20':'14:00'})]);
+    }
+    await asWriter();
+    const candidate=await preview();
+    assert.equal(candidate.status,'ready',JSON.stringify(candidate.preview.diagnostics));
+    if (routeChanged || partnerChanged) {
+      const [change]=candidate.preview.adoptionConflicts;
+      assert.equal(change.routeChanged,routeChanged);
+      assert.equal(change.partnerChanged,partnerChanged);
+      if (peer) {
+        assert.equal(change.oldPartner,'JX702');
+        assert.equal(change.newPartner,'JX703');
+      }
+      for (const ids of [[],['wrong']]) {
+        await db.exec('savepoint denial');
+        await assert.rejects(()=>ids.length ? confirm(candidate,ids) : publish(candidate,true),e=>e.code==='22023');
+        await db.exec('rollback to denial');
+      }
+      assert.equal((await confirm(candidate,[change.draftId])).status,'committed');
+    } else {
+      assert.deepEqual(candidate.preview.adoptionConflicts,[]);
+      assert.equal((await publish(candidate,true)).status,'committed');
+    }
+    await asAdmin();
+    const partner=await first('select leg_id,linked_leg_id from public.operational_flight_legs where source_season_id=$1 and flight_number=$2',[season,newPartner]);
+    if (mode!=='route') assert.equal(partner.linked_leg_id,manual);
+    if (mode==='compatible') assert.equal(partner.leg_id,peer);
+    assert.deepEqual(await first('select route,source_type,gate,linked_leg_id from public.operational_flight_legs where leg_id=$1',[manual]),
+      {route:'TPE',source_type:'published_seasonal',gate:9,linked_leg_id:partner?.leg_id??null});
+    if (partnerChanged) assert.deepEqual(await first('select source_type,linked_leg_id,turnaround_id from public.operational_flight_legs where leg_id=$1',[peer]),
+      {source_type:'operational_manual',linked_leg_id:null,turnaround_id:null});
+    await db.exec('rollback');
+  }
   await asWriter();
   const p = await preview();
+  assert.deepEqual(p.preview.adoptionConflicts,[]);
   assert.equal(p.status,'ready'); assert.equal(p.preview.manualAdoptionCount,1); assert.deepEqual(p.preview.nextSeasonSkippedDays,[d2]); assert.equal(p.preview.operationalCounts.write,1);
   await assert.rejects(()=>publish(p,false),e=>e.code==='40001');
   assert.equal((await publish(p,true)).status,'committed');
