@@ -1,3 +1,4 @@
+import type { ScheduleGroup } from './seasonalScheduleAnalysis';
 import type { FlightRecord, FlightModification, CheckInCounterWindowMap, FlightCounter } from './types';
 import { hydrateFlightRecordFromPersistence } from './persistenceSchema.ts';
 
@@ -241,7 +242,7 @@ export interface SeasonalPublishedDiffPageResult {
 export interface SeasonalVersionChangesInput {
   versionId: string;
   baseVersionId?: string | null;
-  view?: 'groups' | 'days';
+  view?: 'schedule' | 'groups' | 'days';
   afterCursor?: string | null;
   pageSize?: number;
   changeType?: 'all' | 'added' | 'removed' | 'modified';
@@ -255,7 +256,7 @@ export interface SeasonalVersionChangesInput {
 export interface SeasonalDraftChangesInput {
   seasonId: string;
   baseVersionId?: string | null;
-  view?: 'groups' | 'days';
+  view?: 'schedule' | 'groups' | 'days';
   afterCursor?: string | null;
   pageSize?: number;
   changeType?: 'all' | 'added' | 'removed' | 'modified';
@@ -275,6 +276,7 @@ export interface SeasonalVersionChangeRow extends SeasonalPublishedDiffEntry {
 }
 
 export interface SeasonalVersionChangesResult {
+  schedule?: ScheduleGroup[];
   entries: SeasonalVersionChangeRow[];
   hasMore: boolean;
   nextCursor: string | null;

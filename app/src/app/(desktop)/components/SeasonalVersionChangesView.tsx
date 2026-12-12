@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { getSeasonalVersionChangesPageV1 } from '@/lib/remoteStore';
+import ScheduleChangeCards from './ScheduleChangeCards';
 import {
   formatFlightNumber,
   formatFlightDescriptor,
@@ -69,8 +70,8 @@ export default function SeasonalVersionChangesView({
   versions = [],
   loadPageOverride,
 }: SeasonalVersionChangesViewProps) {
-  // View mode: 'groups' (default) or 'days'
-  const [viewMode, setViewMode] = useState<'groups' | 'days'>('groups');
+  const [viewMode, setViewMode] = useState<'schedule' | 'groups' | 'days'>('schedule');
+  const [schedule, setSchedule] = useState<SeasonalVersionChangesResult['schedule']>();
 
   // Custom base version mode
   const [isCustomBaseMode, setIsCustomBaseMode] = useState(false);
@@ -131,10 +132,14 @@ export default function SeasonalVersionChangesView({
   const availableBaseVersions = versions.filter((v) => !versionId || v.version_id !== versionId);
 
   // Primary loader
+  const filters = useMemo(() => ({ changeType: changeTypeFilter, field: fieldFilter, search: debouncedSearch, dateFrom, dateTo }),
+    [changeTypeFilter, fieldFilter, debouncedSearch, dateFrom, dateTo]);
+  const remoteFilters = viewMode === 'schedule' ? undefined : filters;
   const loadChanges = useCallback(
     async (reset = true) => {
       // Invalidate any in-flight requests
       const gen = ++fetchGenerationRef.current;
+      if (reset) setSchedule(undefined);
 
       // If user selected custom base mode but hasn't picked a version yet, don't execute
       if (isCustomBaseMode && !customBaseVersionId) {
@@ -176,16 +181,15 @@ export default function SeasonalVersionChangesView({
           view: viewMode,
           afterCursor: cursor,
           pageSize: 50,
-          changeType: changeTypeFilter,
-          search: debouncedSearch || undefined,
-          dateFrom: dateFrom || null,
-          dateTo: dateTo || null,
-          field: fieldFilter,
+          ...remoteFilters,
+          dateFrom: remoteFilters?.dateFrom || null,
+          dateTo: remoteFilters?.dateTo || null,
         });
 
         if (gen !== fetchGenerationRef.current) return;
 
         nextCursorRef.current = res.nextCursor;
+        setSchedule(res.schedule);
         setHasMore(res.hasMore);
         setEntries((prev) => (reset ? res.entries : [...prev, ...res.entries]));
         setSummary(res.summary);
@@ -218,11 +222,8 @@ export default function SeasonalVersionChangesView({
       isCustomBaseMode,
       customBaseVersionId,
       viewMode,
-      changeTypeFilter,
-      debouncedSearch,
-      dateFrom,
-      dateTo,
-      fieldFilter,
+      remoteFilters,
+      loadPageOverride,
     ],
   );
 
@@ -439,8 +440,11 @@ export default function SeasonalVersionChangesView({
             </div>
           )}
 
-          {/* View mode toggle: Groups vs Days */}
           <div className="inline-flex rounded-lg border border-outline-variant p-0.5 bg-surface-variant/20 ml-2">
+            <button type="button" onClick={() => setViewMode('schedule')} aria-pressed={viewMode === 'schedule'}
+              className={`rounded px-2.5 py-1 text-xs font-medium ${viewMode === 'schedule' ? 'bg-surface text-primary shadow-sm font-bold' : 'text-on-surface-variant'}`}>
+              Theo lịch bay
+            </button>
             <button
               type="button"
               onClick={() => setViewMode('groups')}
@@ -464,7 +468,7 @@ export default function SeasonalVersionChangesView({
       </div>
 
       {/* Summary KPI Cards: 4 full-pair counts explicitly "chặng bay theo ngày" */}
-      {summary && (
+      {viewMode !== 'schedule' && summary && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 bg-surface-variant/10 border-b border-outline-variant text-xs">
           <div className="flex items-center gap-2.5 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-2.5">
             <span className="material-symbols-outlined text-emerald-600 text-[20px]">add_circle</span>
@@ -607,13 +611,13 @@ export default function SeasonalVersionChangesView({
         )}
 
         {/* Filtered Count indicator */}
-        <div className="ml-auto text-[11px] text-on-surface-variant">
+        {viewMode !== 'schedule' && <div className="ml-auto text-[11px] text-on-surface-variant">
           Hiển thị: <strong>{entries.length}</strong> / <strong>{totalRows}</strong>{' '}
           {viewMode === 'groups' ? 'nhóm' : 'chặng'}
           {filteredOccurrenceCount > 0 && (
             <span className="ml-1 text-primary">({filteredOccurrenceCount} lượt chặng)</span>
           )}
-        </div>
+        </div>}
       </div>
 
       {/* Main Content Area */}
@@ -655,7 +659,10 @@ export default function SeasonalVersionChangesView({
         )}
 
         {/* Empty states */}
-        {!loading && !error && !isCustomBasePendingSelection && entries.length === 0 && (
+        {viewMode === 'schedule' && schedule && !loading && !error && !isCustomBasePendingSelection && (
+          <ScheduleChangeCards key={JSON.stringify(filters)} groups={schedule} filters={filters} />
+        )}
+        {viewMode !== 'schedule' && !loading && !error && !isCustomBasePendingSelection && entries.length === 0 && (
           <div className="p-12 text-center text-xs text-on-surface-variant">
             {changeTypeFilter !== 'all' || fieldFilter !== 'all' || debouncedSearch || dateFrom || dateTo ? (
               <>
@@ -702,7 +709,7 @@ export default function SeasonalVersionChangesView({
           </div>
         )}
 
-        {!loading && !isCustomBasePendingSelection && entries.length > 0 && (
+        {viewMode !== 'schedule' && !loading && !isCustomBasePendingSelection && entries.length > 0 && (
           <table className="w-full border-collapse text-left text-xs">
             <thead className="sticky top-0 bg-surface-variant/50 backdrop-blur border-b border-outline-variant text-[11px] font-bold text-on-surface-variant uppercase z-10">
               <tr>

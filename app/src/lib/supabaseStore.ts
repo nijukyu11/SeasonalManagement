@@ -1811,6 +1811,7 @@ export const supabaseStore: RemoteStore = {
   async getSeasonalVersionChangesPageV1(
     input: SeasonalVersionChangesInput,
   ): Promise<SeasonalVersionChangesResult> {
+    if (input.view === 'schedule') return loadScheduleComparison(input);
     const response = await client().rpc('get_seasonal_version_changes_page_v1', {
       p_version_id: input.versionId,
       p_base_version_id: input.baseVersionId ?? null,
@@ -1830,6 +1831,7 @@ export const supabaseStore: RemoteStore = {
   async getSeasonalDraftChangesPageV1(
     input: SeasonalDraftChangesInput,
   ): Promise<SeasonalVersionChangesResult> {
+    if (input.view === 'schedule') return loadScheduleComparison(input);
     const response = await client().rpc('get_seasonal_draft_changes_page_v1', {
       p_season_id: input.seasonId,
       p_base_version_id: input.baseVersionId ?? null,
@@ -2018,3 +2020,21 @@ export const supabaseStore: RemoteStore = {
     return parseDailyImportStageResultV2(assertDailyImportRpcOk(response, 'finalize Daily Schedule import upload V2'));
   },
 };
+
+async function loadScheduleComparison(input: SeasonalVersionChangesInput | SeasonalDraftChangesInput): Promise<SeasonalVersionChangesResult> {
+  const draft = 'seasonId' in input ? input : null;
+  const response = await client().rpc('get_seasonal_schedule_changes_v1', {
+    p_version_id: 'versionId' in input ? input.versionId : null,
+    p_season_id: draft?.seasonId ?? null,
+    p_base_version_id: input.baseVersionId ?? null,
+    p_expected_epoch: draft?.expectedEpoch ?? null,
+    p_expected_revision: draft?.expectedRevision ?? null,
+  });
+  const result = assertOk(response, 'get seasonal schedule changes') as Pick<SeasonalVersionChangesResult, 'schedule' | 'version' | 'baseVersion'>;
+  if (!Array.isArray(result.schedule)) throw new Error('Thiếu dữ liệu so sánh lịch bay');
+  const summary = { added: 0, removed: 0, modified: 0, unchanged: 0, totalChanges: 0 };
+  for (const group of result.schedule) summary[group.kind] += group.legs.length * group.dates.length;
+  summary.totalChanges = summary.added + summary.removed + summary.modified;
+  return { ...result, summary, entries: [], hasMore: false, nextCursor: null,
+    totalRows: result.schedule.length, filteredOccurrenceCount: summary.totalChanges };
+}

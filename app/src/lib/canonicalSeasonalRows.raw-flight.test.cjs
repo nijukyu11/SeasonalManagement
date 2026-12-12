@@ -22,6 +22,7 @@ const moduleNames = [
   'atomicSchedule',
   'detailedScheduleState',
   'exportSave',
+  'seasonalRecurrence',
   'canonicalSeasonalRows',
   'operationalResourceValues',
   'scheduleTime',
