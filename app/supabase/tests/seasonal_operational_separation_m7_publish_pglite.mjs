@@ -10,6 +10,7 @@ try {
  const row=async(sql,args=[])=>(await db.query(sql,args)).rows[0];
  const rpc=async(name,params,args)=>(await row(`select public.${name}(${params}) r`,args)).r;
  const rejected=(fn,code)=>assert.rejects(fn,e=>e.code===code);
+await db.exec(await readFile(new URL('../migrations/20261212160000_seasonal_publish_retirement.rollback.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../migrations/20261212100000_seasonal_publish_adoption_plan.rollback.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../migrations/20261212090000_seasonal_publish_adoption.rollback.sql',import.meta.url),'utf8'));
  for (const name of ['20261009110000_schedule_preview_lifecycle_v1', '20261009100000_operational_incremental_projection_v1', '20261009090000_seasonal_snapshot_integrity_indexed_v1', '20261008100000_seasonal_version_management_v1']) {
