@@ -316,7 +316,7 @@ export default function SeasonalPublishModal({
                 ✓
               </div>
               <h3 className="text-xl font-bold text-on-surface">Công bố Lịch bay thành công!</h3>
-              <div className="rounded-lg border border-outline-variant bg-surface-variant/30 p-4 text-sm max-w-md w-full text-left space-y-1">
+              <div className="rounded-lg border border-outline-variant bg-surface-variant/30 p-4 text-sm max-w-[28rem] w-full text-left space-y-1">
                 <div>Phiên bản: <strong className="text-primary">{commitResult.versionTag}</strong></div>
                 {commitResult.publishKind && (
                   <div>Loại công bố: <strong>{formatUiValue(commitResult.publishKind, 'publishKind')}</strong></div>
