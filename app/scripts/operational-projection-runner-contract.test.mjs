@@ -26,7 +26,13 @@ if(s.listen) {
 } else {
 if(q.includes('operational_projection_status_v1')) { const value=s.statuses[Math.min(s.statusReads,s.statuses.length-1)]; s.statusReads++; if(value!==null)console.log(JSON.stringify(value)); }
 else if(q.includes('operational_projection_reconcile_due_v1')) { failed=s.reconcileFailure; if(!failed) { const value=s.statuses[Math.min(Math.max(0, s.statusReads-1),s.statuses.length-1)]; console.log(value?.needs_reconcile ? 'true' : 'false'); } }
-else if(q.includes('refresh_operational_canonical_legs_v1')) {s.refreshes++; failed=s.refreshFailure;}
+else if(q.includes('refresh_operational_canonical_legs_v1')) {
+  s.refreshes++;
+  if (s.refreshFailure === '23505') {
+    s.forced = q.includes('legs_v1(true)'); failed = !s.forced;
+    if (failed) console.error('ERROR:  23505: duplicate key');
+  } else failed=s.refreshFailure;
+}
 else throw Error('Unexpected SQL: '+q);
 fs.writeFileSync(p,JSON.stringify(s)); if(failed)process.exit(1);
 }
@@ -91,6 +97,11 @@ test('operational revision race retries even when legacy watermarks did not move
 test('continuous writes exhaust the bounded retry budget without claiming success',async()=>{
   const r=await run({statuses:[stale]});
   assert.equal(r.exit,1,r.output); assert.equal(r.refreshes,3); assert.equal(r.statusReads,6);
+});
+test('duplicate keys force one reconciliation before publishing',async()=>{
+  const r=await run({statuses:[stale,fresh],refreshFailure:'23505'});
+  assert.equal(r.exit,0,r.output); assert.equal(r.forced,true); assert.equal(r.refreshes,2);
+  assert.match(r.output,/code=projection_refreshed/);
 });
 test('failed refresh and missing status fail closed',async()=>{
   const failed=await run({statuses:[stale],refreshFailure:true});

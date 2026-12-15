@@ -21,6 +21,8 @@ import {
 const CONTRACT_VERSION = 'traffic-report-v1';
 const V2_CONTRACT_VERSION = 'traffic-report-v2';
 const ALLOWED_QUERY_KEYS = new Set(['from', 'to', 'type', 'airline', 'route', 'country', 'aircraft_group', 'comp', 'tz', 'after', 'dimension', 'sort', 'page', 'page_size', 'expected_watermark', 'read_version', 'granularity', 'month', 'metric', 'limit']);
+ALLOWED_QUERY_KEYS.add('detail');
+ALLOWED_QUERY_KEYS.add('hour');
 const LIST_KEYS = new Set(['airline', 'route', 'country', 'aircraft_group']);
 const SCALAR_KEYS = [...ALLOWED_QUERY_KEYS].filter((key) => !LIST_KEYS.has(key));
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -87,6 +89,10 @@ function normalizeRequest(url: URL, endpoint: string, contractVersion: 'v1' | 'v
   for (const key of SCALAR_KEYS) {
     if (url.searchParams.getAll(key).length > 1) throw new Error(`duplicate scalar parameter: ${key}`);
   }
+  const detail = url.searchParams.get('detail');
+  const hour = url.searchParams.get('hour');
+  if (detail !== null && (contractVersion !== 'v2' || endpoint !== 'overview' || detail !== 'summary')) throw new Error('invalid detail');
+  if (endpoint === 'regular-flights' ? !/^(?:[0-9]|1[0-9]|2[0-3])$/u.test(hour ?? '') : hour !== null) throw new Error('invalid hour');
   const from = url.searchParams.get('from');
   const to = url.searchParams.get('to');
   if ((from === null) !== (to === null)) throw new Error('from and to must be provided together');
@@ -171,6 +177,8 @@ function normalizeRequest(url: URL, endpoint: string, contractVersion: 'v1' | 'v
   if (dimensionEndpoint && rawSort !== 'flights') canonical.set('sort', rawSort);
   if (dimensionEndpoint && page !== 1) canonical.set('page', String(page));
   if (rawPageSize) canonical.set('page_size', String(pageSize));
+  if (detail !== null) canonical.set('detail', detail);
+  if (hour !== null) canonical.set('hour', hour);
   if (expectedWatermark !== null) canonical.set('expected_watermark', String(expectedWatermark));
   if (readVersion !== null) canonical.set('read_version', readVersion);
 
@@ -617,6 +625,8 @@ async function handleWorkbookExport(request: Request, url: URL): Promise<Respons
   const requestHashValue = await sha256Hex(`traffic-workbook-v1?${normalized.canonicalQuery}`);
   const requestId = crypto.randomUUID();
   const currentBundle = await fetchWorkbookOverview(normalized, { from: normalized.from, to: normalized.to });
+  const expected = request.headers.get('X-Report-Expected-Watermark');
+  if (expected !== null && expected !== String(currentBundle.source_watermark)) throw new Error('REPORT_VERSION_CHANGED');
   const expectedVersion = workbookVersion(currentBundle);
   const dataAsOf = String(currentBundle.data_as_of ?? generatedAt);
   const currentMetadata = currentBundle.metadata && typeof currentBundle.metadata === 'object' && !Array.isArray(currentBundle.metadata)
@@ -687,6 +697,8 @@ async function handleWorkbookExport(request: Request, url: URL): Promise<Respons
     yearAgoRange ? fetchWorkbookDimensions(normalized, yearAgoRange, dataAsOf) : Promise.resolve(undefined),
     nextRange ? fetchWorkbookDimensions(normalized, nextRange, dataAsOf) : Promise.resolve(undefined),
   ]);
+  // Dimension RPCs run independently. Reject the whole file if publication moved during capture.
+  await fetchWorkbookOverview(normalized, { from: normalized.from, to: normalized.to }, expectedVersion);
   const model = buildWorkbookReportModel({
     request: normalized,
     requestHash: requestHashValue,
@@ -771,7 +783,7 @@ async function reportReadHmac(value: string): Promise<string> {
 async function createReportReadVersion(claims: Omit<ReportReadVersionClaims, 'version' | 'expiresAt'>): Promise<string> {
   const payload: ReportReadVersionClaims = {
     version: 1,
-    expiresAt: Math.floor(Date.now() / 1000) + 12 * 60 * 60,
+    expiresAt: Math.floor(Date.parse(claims.dataAsOf) / 1000) + 12 * 60 * 60,
     ...claims,
   };
   const encoded = base64Url(new TextEncoder().encode(JSON.stringify(payload)));
@@ -808,7 +820,7 @@ async function verifyReportReadVersion(token: string): Promise<ReportReadVersion
 
 function v2Args(
   request: NormalizedRequest,
-  payloadScope: 'full' | 'timeline' | 'dimensions',
+  payloadScope: 'full' | 'summary' | 'timeline' | 'dimensions' | `regular:${string}`,
   readVersion: ReportReadVersionClaims | null,
 ): Record<string, unknown> {
   const type = request.types.length === 2 ? 'all' : request.types[0];
@@ -826,7 +838,7 @@ function v2Args(
     p_expected_watermark: readVersion?.sourceWatermark ?? request.expectedWatermark,
     p_contract_version: V2_CONTRACT_VERSION,
     p_payload_scope: payloadScope,
-    p_data_as_of: (!readVersion || readVersion.expiresAt <= Math.floor(Date.now() / 1000)) ? null : readVersion.dataAsOf,
+    p_data_as_of: readVersion?.dataAsOf ?? new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString(),
   };
 }
 
@@ -908,13 +920,16 @@ async function handleHtmlExport(request: Request, url: URL): Promise<Response> {
   const allowed = Deno.env.get('TRAFFIC_WORKBOOK_ENABLED_REPORT_TYPES')?.split(',').map(value => value.trim()).filter(Boolean) ?? [];
   if (allowed.length && !allowed.includes(normalized.report_type)) return json({ error: 'Loại báo cáo chưa được bật.' }, 404, headers);
   try {
-    const raw = await postgrestRpc('get_public_traffic_html_export_v2', { p_request: normalized, p_expected_watermark: null, p_data_as_of: null }, 35_000);
+    const expected = request.headers.get('X-Report-Expected-Watermark');
+    if (expected !== null && !/^\d{1,16}$/u.test(expected)) return json({ error: 'Mốc dữ liệu không hợp lệ.' }, 400, headers);
+    const raw = await postgrestRpc('get_public_traffic_html_export_v2', { p_request: normalized, p_expected_watermark: expected === null ? null : Number(expected), p_data_as_of: null }, 35_000);
     const data = await validateHtmlEnvelope(raw, normalized);
     const html = renderTrafficHtmlReport(data);
     return new Response(html, { headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8',
       'Content-Disposition': `attachment; filename="${trafficHtmlFilename(data)}"`, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' } });
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
+    if (/STALE_OPERATIONAL_PROJECTION/u.test(message)) return json({ error: 'Chưa đồng bộ xong. Vui lòng tải lại báo cáo trước khi xuất.' }, 409, headers);
     if (/RESOURCE_BUDGET|statement timeout|date range exceeds/u.test(message)) return json({ error: 'Phạm vi báo cáo vượt khả năng xử lý. Vui lòng chọn ít kỳ hơn hoặc thu hẹp khoảng ngày.' }, 413, headers);
     if (/DATA_VERSION_CHANGED/u.test(message)) return json({ error: 'Dữ liệu vừa thay đổi. Vui lòng tải lại báo cáo.' }, 409, headers);
     if (/HTML_DATA_INVALID|HTML_PERIOD_UNAVAILABLE/u.test(message)) return json({ error: 'Chưa thể xuất đủ số liệu nhất quán cho phạm vi này. Vui lòng kiểm tra kỳ đã chọn và thử lại.' }, 422, headers);
@@ -992,8 +1007,20 @@ Deno.serve(async (request: Request) => {
       });
     }
 
+    if (isV2 && endpoint === 'version') {
+      if (url.search) throw new Error('unsupported version query');
+      const version = await postgrestRpc('get_public_traffic_report_v2', { p_payload_scope: 'version' }) as Record<string, unknown>;
+      if (!Number.isSafeInteger(version.source_watermark) || !['live', 'snapshot-fallback'].includes(String(version.source_mode))) {
+        throw new Error('report version unavailable');
+      }
+      return json(version, 200, {
+        'Cache-Control': 'public, max-age=0, s-maxage=5, must-revalidate',
+        'X-Report-Generation': `${version.source_watermark}:${version.source_mode}:${version.business_date}:${version.projection_refreshed_at}`,
+      });
+    }
+
     const supportedEndpoints = isV2
-      ? ['overview', 'timeline', 'dimension', 'dimension-share', 'dimension-export', 'export']
+      ? ['overview', 'regular-flights', 'timeline', 'dimension', 'dimension-share', 'dimension-export', 'export']
       : ['overview', 'timeline', 'breakdowns', 'peak-hour-heatmap', 'dimension', 'dimension-export', 'export'];
     if (!supportedEndpoints.includes(endpoint)) return json({ error: 'not found' }, 404);
     const normalized = normalizeRequest(url, endpoint, isV2 ? 'v2' : 'v1');
@@ -1013,30 +1040,35 @@ Deno.serve(async (request: Request) => {
         && normalized.expectedWatermark !== readVersion.sourceWatermark) {
         throw new Error('READ_VERSION_INVALID');
       }
-      const payloadScope = endpoint === 'timeline'
-        ? 'timeline'
-        : endpoint === 'overview' ? 'full' : 'dimensions';
+      if (readVersion && readVersion.expiresAt <= Math.floor(Date.now() / 1000)) throw new Error('READ_VERSION_INVALID');
+      const payloadScope = endpoint === 'regular-flights' ? `regular:${url.searchParams.get('hour')}` as const
+        : endpoint === 'timeline' ? 'timeline'
+        : endpoint === 'overview' ? (url.searchParams.has('detail') ? 'summary' : 'full') : 'dimensions';
       const payload = await postgrestRpc('get_public_traffic_report_v2', v2Args(normalized, payloadScope, readVersion));
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('invalid traffic-report-v2 payload');
       const rawBundle = payload as Record<string, unknown>;
       const bundle = endpoint === 'overview' ? enrichV2OverviewBreakdowns(rawBundle) : rawBundle;
+      if (bundle.source_mode === 'snapshot-fallback' && (endpoint === 'export' || endpoint === 'dimension-export')) {
+        return json({ error: 'Chưa đồng bộ xong. Vui lòng tải lại báo cáo trước khi xuất.' }, 409, { 'Cache-Control': 'no-store' });
+      }
       const sourceWatermark = bundle.source_watermark;
       const filterHash = bundle.filter_hash;
       const dataAsOf = bundle.data_as_of;
       if (!Number.isSafeInteger(sourceWatermark) || typeof filterHash !== 'string' || typeof dataAsOf !== 'string') throw new Error('invalid traffic-report-v2 version envelope');
-      const isExpired = readVersion ? readVersion.expiresAt <= Math.floor(Date.now() / 1000) : false;
       if (readVersion && (sourceWatermark !== readVersion.sourceWatermark
-        || (!isExpired && dataAsOf !== readVersion.dataAsOf))) throw new Error('READ_VERSION_INVALID');
-      const readVersionToken = (!isExpired && normalized.readVersion) ? normalized.readVersion : await createReportReadVersion({
+        || dataAsOf !== readVersion.dataAsOf)) throw new Error('READ_VERSION_INVALID');
+      const readVersionToken = normalized.readVersion ?? await createReportReadVersion({
         sourceWatermark: Number(sourceWatermark),
         dataAsOf,
         filterHash,
       });
-      const etag = endpoint === 'overview'
-        ? null
-        : await sha256Etag({ endpoint, sourceWatermark, filterHash, dataAsOf, query: normalized.canonicalQuery });
+      const cacheable = bundle.source_mode === 'live' && !endpoint.endsWith('export');
+      const remaining = Math.max(0, Math.floor(Date.parse(dataAsOf) / 1000) + 43200 - Math.ceil(Date.now() / 1000));
+      const ttl = endpoint === 'overview' ? Math.min(60 - new Date().getUTCSeconds(), remaining) : Math.min(900, remaining);
+      const cacheControl = cacheable && ttl > 0 ? `public, max-age=0, s-maxage=${ttl}, must-revalidate` : 'no-store';
+      const etag = cacheable ? await sha256Etag({ endpoint, sourceWatermark, filterHash, dataAsOf, query: normalized.canonicalQuery, refreshed: bundle.projection_refreshed_at, readVersionToken }) : null;
       if (etag && request.headers.get('If-None-Match') === etag) {
-        return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': 'public, max-age=0, s-maxage=30' } });
+        return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': cacheControl } });
       }
       const version = {
         contract_version: bundle.contract_version,
@@ -1140,9 +1172,11 @@ Deno.serve(async (request: Request) => {
           });
         }
       }
-      const cacheControl = endpoint === 'overview'
-        ? 'no-store'
-        : 'public, max-age=0, s-maxage=30, stale-while-revalidate=15';
+      if (endpoint === 'regular-flights') {
+        const hour = Number(url.searchParams.get('hour'));
+        const report = bundle.report as { breakdowns: { peak_hour: { regular_flights: unknown }[] } };
+        responsePayload = { ...version, hour, regular_flights: report.breakdowns.peak_hour[hour].regular_flights };
+      }
       const responseHeaders: Record<string, string> = {
         'Cache-Control': cacheControl,
         'X-Report-Origin-Ms': String(Math.round(performance.now() - startedAt)),

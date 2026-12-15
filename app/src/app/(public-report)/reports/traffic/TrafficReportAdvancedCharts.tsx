@@ -1,8 +1,10 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '@/lib/cn';
 import type { NormalizedTrafficReportFilter, TrafficBreakdownRow, TrafficDayOfWeekRow, TrafficFlightCategoryRow, TrafficMonthlyDayOfWeekRow, TrafficMonthlyPeakRow, TrafficPeakHourRow, TrafficRegularFlight, TrafficTimeBasis, TrafficType } from '@/lib/trafficReportContract';
+import { fetchTrafficReportV2RegularFlights, TrafficReportVersionChangedError } from '@/lib/trafficReportDataAdapter';
+import { formatUiError } from '@/lib/uiDisplayText';
 import {
   getAverageFlightsPerSelectedDay,
   getSelectedDayCountForMonth,
@@ -60,7 +62,11 @@ const peakHourScopeLabels: Record<TrafficType, string> = {
   D: 'Chuyến bay đi',
 };
 
-export function PeakHourChart({ rows, monthlyRows, filter, timeBasis, selectedDayCount, fromDate, toDate, onTimeBasisChange }: {
+type RegularCache = Record<string, { arrivals: TrafficRegularFlight[]; departures: TrafficRegularFlight[] }>;
+
+export function PeakHourChart({ regularCache, setRegularCache, rows, monthlyRows, filter, timeBasis, selectedDayCount, fromDate, toDate, expectedWatermark, readVersionToken, summaryMode = false, onVersionChanged, onTimeBasisChange }: {
+  regularCache: RegularCache;
+  setRegularCache: React.Dispatch<React.SetStateAction<RegularCache>>;
   rows: TrafficPeakHourRow[];
   monthlyRows: TrafficMonthlyPeakRow[];
   filter: NormalizedTrafficReportFilter;
@@ -68,13 +74,21 @@ export function PeakHourChart({ rows, monthlyRows, filter, timeBasis, selectedDa
   selectedDayCount: number;
   fromDate: string;
   toDate: string;
+  expectedWatermark?: number;
+  readVersionToken?: string;
+  summaryMode?: boolean;
+  onVersionChanged?: () => void;
   onTimeBasisChange: (basis: TrafficTimeBasis) => void;
 }) {
   const [scope, setScope] = useState<TrafficType>('all');
   const [viewMode, setViewMode] = useState<'chart' | 'heatmap'>('chart');
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [regularLoadingKey, setRegularLoadingKey] = useState<string | null>(null);
+  const [regularError, setRegularError] = useState<string | null>(null);
+  const regularControllerRef = useRef<AbortController | null>(null);
   const chartRef = useRef<HTMLDivElement>(null);
+  const filterCacheKey = `${readVersionToken ?? ''}|${filter.from}|${filter.to}|${filter.tz}|${filter.airline.join(',')}|${filter.route.join(',')}|${filter.country.join(',')}`;
   const orderedRows = orderTrafficPeakHours(rows, timeBasis).map((row) => ({
     ...row,
     averageArrivals: getAverageFlightsPerSelectedDay(row.arrivals, selectedDayCount),
@@ -89,14 +103,71 @@ export function PeakHourChart({ rows, monthlyRows, filter, timeBasis, selectedDa
     .filter((row) => !row.suppressed && row.averageDepartures != null)
     .sort((left, right) => (right.averageDepartures ?? 0) - (left.averageDepartures ?? 0))[0];
   const [selectedHour, selectedType] = selectedKey?.split('|') ?? [];
+  const selectedHourNumber = selectedHour ? Number(selectedHour.slice(0, 2)) : null;
+  const selectedCacheKey = selectedHourNumber != null && Number.isInteger(selectedHourNumber)
+    ? `${filterCacheKey}|${selectedHourNumber}`
+    : null;
   const selectedRow = selectedHour ? orderedRows.find((row) => row.hour_bucket === selectedHour) ?? null : null;
   const selectedAverage = selectedRow ? (selectedType === 'A' ? selectedRow.averageArrivals : selectedRow.averageDepartures) : null;
   const selectedTotal = selectedRow ? (selectedType === 'A' ? selectedRow.arrivals : selectedRow.departures) : null;
+  const loadedRegularForHour = selectedCacheKey ? regularCache[selectedCacheKey] : undefined;
   const selectedRegularFlights = selectedRow
-    ? selectedType === 'A'
-      ? selectedRow.regular_flights?.arrivals ?? []
-      : selectedRow.regular_flights?.departures ?? []
+    ? loadedRegularForHour
+      ? (selectedType === 'A' ? loadedRegularForHour.arrivals : loadedRegularForHour.departures)
+      : selectedType === 'A'
+        ? selectedRow.regular_flights?.arrivals ?? []
+        : selectedRow.regular_flights?.departures ?? []
     : [];
+
+  useEffect(() => {
+    regularControllerRef.current?.abort();
+    setRegularLoadingKey(null);
+    setRegularError(null);
+    setSelectedKey(null);
+    return () => {
+      regularControllerRef.current?.abort();
+    };
+  }, [filterCacheKey]);
+
+  const loadRegularFlightsForHour = useCallback(async (hour: number) => {
+    if (!summaryMode || expectedWatermark === undefined || !readVersionToken) return;
+    const cacheKey = `${filterCacheKey}|${hour}`;
+    if (regularCache[cacheKey]) {
+      setRegularError(null);
+      return;
+    }
+    regularControllerRef.current?.abort();
+    const controller = new AbortController();
+    regularControllerRef.current = controller;
+    setRegularLoadingKey(cacheKey);
+    setRegularError(null);
+    try {
+      const response = await fetchTrafficReportV2RegularFlights(
+        filter,
+        hour,
+        expectedWatermark,
+        readVersionToken,
+        { signal: controller.signal },
+      );
+      if (!controller.signal.aborted) {
+        setRegularCache((current) => ({ ...current, [cacheKey]: response.regular_flights }));
+      }
+    } catch (reason) {
+      if (!controller.signal.aborted) {
+        if (reason instanceof TrafficReportVersionChangedError) onVersionChanged?.();
+        setRegularError(formatUiError(reason, 'Không thể tải danh sách chuyến bay thường lệ.'));
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setRegularLoadingKey((current) => (current === cacheKey ? null : current));
+      }
+    }
+  }, [expectedWatermark, filter, filterCacheKey, onVersionChanged, readVersionToken, regularCache, setRegularCache, summaryMode]);
+
+  useEffect(() => {
+    if (selectedHourNumber == null || !Number.isInteger(selectedHourNumber) || selectedHourNumber < 0 || selectedHourNumber > 23) return;
+    void loadRegularFlightsForHour(selectedHourNumber);
+  }, [loadRegularFlightsForHour, selectedHourNumber]);
 
   const [hoveredHour, hoveredType] = hoveredKey?.split('|') ?? [];
   const hoveredRow = hoveredHour ? orderedRows.find((row) => row.hour_bucket === hoveredHour) ?? null : null;
@@ -238,7 +309,22 @@ export function PeakHourChart({ rows, monthlyRows, filter, timeBasis, selectedDa
             <button className="report-focus min-h-11 rounded-lg border border-slate-300 bg-white px-3 text-sm font-bold text-slate-700 hover:bg-slate-100" type="button" onClick={closeDetails}>Đóng</button>
           </div>
           <h4 className="mt-4 text-sm font-bold text-blue-950">Các chuyến bay thường lệ trong khung giờ</h4>
-          {selectedRegularFlights.length > 0 ? <ul className="mt-2 max-h-72 space-y-2 overflow-y-auto pr-1">{selectedRegularFlights.map((flight) => <li key={`${flight.airline}-${flight.flight_number}-${flight.route}`} className="grid gap-1 rounded-lg bg-white px-3 py-2 text-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+          {selectedCacheKey && regularLoadingKey === selectedCacheKey ? (
+            <p className="mt-2 text-sm text-slate-600" role="status">Đang tải danh sách chuyến bay thường lệ…</p>
+          ) : regularError ? (
+            <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900" role="alert">
+              <p>{regularError}</p>
+              {selectedHourNumber != null ? (
+                <button
+                  type="button"
+                  onClick={() => void loadRegularFlightsForHour(selectedHourNumber)}
+                  className="report-focus mt-2 min-h-9 rounded-lg bg-rose-800 px-3 text-xs font-bold text-white"
+                >
+                  Thử lại
+                </button>
+              ) : null}
+            </div>
+          ) : selectedRegularFlights.length > 0 ? <ul className="mt-2 max-h-72 space-y-2 overflow-y-auto pr-1">{selectedRegularFlights.map((flight) => <li key={`${flight.airline}-${flight.flight_number}-${flight.route}`} className="grid gap-1 rounded-lg bg-white px-3 py-2 text-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
             <span className="font-bold text-slate-900">{regularFlightCode(flight)} · {flight.route || 'Chưa xác định'}</span>
             <span className="text-slate-600 sm:text-right">{operatingPattern(flight.operating_days)} · thường lúc <span className="font-semibold tabular-nums">{flight.typical_time}</span></span>
           </li>)}</ul> : <p className="mt-2 text-pretty text-sm text-slate-600">Không ghi nhận lịch bay lặp ổn định trong kỳ. Chọn khung giờ khác để xem lịch thường lệ.</p>}

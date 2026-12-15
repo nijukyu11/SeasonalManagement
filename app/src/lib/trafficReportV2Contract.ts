@@ -8,6 +8,7 @@ import type {
   TrafficMonthlyDayOfWeekRow,
   TrafficMonthlyPeakRow,
   TrafficPeakHourRow,
+  TrafficRegularFlight,
   TrafficTimeBasis,
   TrafficFlightCategoryRow,
   TrafficType,
@@ -25,6 +26,7 @@ export interface TrafficVersionEnvelope {
   dataVersion: number;
   filterHash: string;
   sourceMode: 'live' | 'snapshot-fallback';
+  projectionRefreshedAt?: string;
 }
 
 export interface TrafficPaxMetrics {
@@ -79,6 +81,8 @@ export interface TrafficV2Bundle {
   };
   timeline: TrafficV2TimelinePoint[];
   dimensions: Partial<Record<TrafficDimension, TrafficV2DimensionRow[]>>;
+  comparisonDimensions: Partial<Record<TrafficDimension, TrafficV2DimensionRow[]>>;
+  dimensionsTruncated: boolean;
   report: TrafficV2ReportParity;
 }
 
@@ -127,6 +131,7 @@ export interface TrafficV2ApiEnvelope {
   data_version: number;
   filter_hash: string;
   source_mode: 'live' | 'snapshot-fallback';
+  projection_refreshed_at?: string | null;
   normalized_filter: {
     from: string;
     to: string;
@@ -144,6 +149,8 @@ export interface TrafficV2ApiEnvelope {
   };
   timeline: TrafficV2ApiTimelinePoint[];
   dimensions: Partial<Record<TrafficDimension, TrafficV2ApiDimensionRow[]>>;
+  comparison_dimensions?: Partial<Record<TrafficDimension, TrafficV2ApiDimensionRow[]>>;
+  dimensions_truncated?: boolean;
   report: TrafficV2ApiReportParity;
 }
 
@@ -239,6 +246,30 @@ export interface TrafficDimensionShareResponse {
   other: TrafficDimensionShareRow | null;
   source_watermark: number;
   read_version_token: string;
+}
+
+export interface TrafficV2RegularFlightsResponse {
+  contract_version: typeof TRAFFIC_REPORT_V2_CONTRACT_VERSION;
+  data_as_of: string;
+  source_watermark: number;
+  data_version: number;
+  filter_hash: string;
+  source_mode: 'live' | 'snapshot-fallback';
+  read_version_token: string;
+  hour: number;
+  regular_flights: {
+    arrivals: TrafficRegularFlight[];
+    departures: TrafficRegularFlight[];
+  };
+}
+
+export interface TrafficV2VersionResponse {
+  contract_version: typeof TRAFFIC_REPORT_V2_CONTRACT_VERSION;
+  source_watermark: number;
+  data_version: number;
+  source_mode: 'live' | 'snapshot-fallback';
+  projection_refreshed_at: string | null;
+  business_date: string;
 }
 export type TrafficV2LoadState =
   | { status: 'idle' | 'loading' }
@@ -450,6 +481,66 @@ export function isTrafficDimensionShareResponse(value: unknown): value is Traffi
   const share = rows.reduce((sum, row) => sum + Number((row as Record<string, unknown>).share), 0);
   return Math.abs(share - 1) < 0.000001;
 }
+function isApiDimensionMap(value: unknown): value is Partial<Record<TrafficDimension, TrafficV2ApiDimensionRow[]>> {
+  if (!isObject(value)) return false;
+  for (const [dimension, rows] of Object.entries(value)) {
+    if (!['airline', 'route', 'country'].includes(dimension) || !Array.isArray(rows)) return false;
+    if (!rows.every((row) => isApiMetric(row)
+      && isObject(row)
+      && row.dimension === dimension
+      && typeof row.key === 'string'
+      && typeof row.label === 'string'
+      && isNullableFiniteNumber(row.flight_share)
+      && isNullableFiniteNumber(row.pax_share))) return false;
+  }
+  return true;
+}
+
+function isRegularFlightRow(value: unknown): value is TrafficRegularFlight {
+  if (!isObject(value)) return false;
+  return typeof value.airline === 'string'
+    && typeof value.flight_number === 'string'
+    && typeof value.route === 'string'
+    && /^\d{2}:\d{2}$/u.test(String(value.typical_time))
+    && Array.isArray(value.operating_days)
+    && value.operating_days.every((day) => Number.isInteger(day) && Number(day) >= 1 && Number(day) <= 7)
+    && typeof value.occurrence_days === 'number'
+    && typeof value.eligible_days === 'number'
+    && typeof value.consistency_percent === 'number';
+}
+
+export function isTrafficV2RegularFlightsResponse(value: unknown): value is TrafficV2RegularFlightsResponse {
+  if (!isObject(value)
+    || value.contract_version !== TRAFFIC_REPORT_V2_CONTRACT_VERSION
+    || typeof value.read_version_token !== 'string'
+    || !/^rv1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u.test(value.read_version_token)
+    || typeof value.data_as_of !== 'string'
+    || Number.isNaN(Date.parse(value.data_as_of))
+    || !isNonNegativeInteger(value.source_watermark)
+    || !isNonNegativeInteger(value.data_version)
+    || !['live', 'snapshot-fallback'].includes(String(value.source_mode))
+    || !Number.isInteger(value.hour)
+    || Number(value.hour) < 0
+    || Number(value.hour) > 23
+    || !isObject(value.regular_flights)
+    || !Array.isArray(value.regular_flights.arrivals)
+    || !value.regular_flights.arrivals.every(isRegularFlightRow)
+    || !Array.isArray(value.regular_flights.departures)
+    || !value.regular_flights.departures.every(isRegularFlightRow)) return false;
+  return true;
+}
+
+export function isTrafficV2VersionResponse(value: unknown): value is TrafficV2VersionResponse {
+  if (!isObject(value)
+    || value.contract_version !== TRAFFIC_REPORT_V2_CONTRACT_VERSION
+    || !isNonNegativeInteger(value.source_watermark)
+    || !isNonNegativeInteger(value.data_version)
+    || !['live', 'snapshot-fallback'].includes(String(value.source_mode))
+    || (value.projection_refreshed_at !== null && (typeof value.projection_refreshed_at !== 'string' || !Number.isFinite(Date.parse(value.projection_refreshed_at))))
+    || !ISO_DATE.test(String(value.business_date))) return false;
+  return true;
+}
+
 export function isTrafficV2ApiEnvelope(value: unknown): value is TrafficV2ApiEnvelope {
   if (!isObject(value)
     || value.contract_version !== TRAFFIC_REPORT_V2_CONTRACT_VERSION
@@ -462,28 +553,20 @@ export function isTrafficV2ApiEnvelope(value: unknown): value is TrafficV2ApiEnv
     || typeof value.filter_hash !== 'string'
     || !/^[a-f0-9]{64}$/.test(value.filter_hash)
     || !['live', 'snapshot-fallback'].includes(String(value.source_mode))
+    || (value.projection_refreshed_at != null && (typeof value.projection_refreshed_at !== 'string' || !Number.isFinite(Date.parse(value.projection_refreshed_at))))
     || !isNormalizedFilter(value.normalized_filter)
     || !isApiMetric(value.current)
     || !isApiMetric(value.comparison)
     || !Array.isArray(value.timeline)
     || !value.timeline.every(isApiTimelinePoint)
-    || !isObject(value.dimensions)
+    || !isApiDimensionMap(value.dimensions)
+    || (value.comparison_dimensions !== undefined && !isApiDimensionMap(value.comparison_dimensions))
+    || (value.dimensions_truncated !== undefined && typeof value.dimensions_truncated !== 'boolean')
     || !isApiReportParity(value.report)) return false;
 
   const dayCount = Math.round((Date.parse(`${value.normalized_filter.to}T00:00:00Z`)
     - Date.parse(`${value.normalized_filter.from}T00:00:00Z`)) / 86_400_000) + 1;
   if (value.timeline.length !== dayCount) return false;
-
-  for (const [dimension, rows] of Object.entries(value.dimensions)) {
-    if (!['airline', 'route', 'country'].includes(dimension) || !Array.isArray(rows)) return false;
-    if (!rows.every((row) => isApiMetric(row)
-      && isObject(row)
-      && row.dimension === dimension
-      && typeof row.key === 'string'
-      && typeof row.label === 'string'
-      && isNullableFiniteNumber(row.flight_share)
-      && isNullableFiniteNumber(row.pax_share))) return false;
-  }
   return true;
 }
 
@@ -518,9 +601,11 @@ function mapTimelinePoint(metric: TrafficV2ApiTimelinePoint): TrafficV2TimelineP
   };
 }
 
-export function decodeTrafficV2ApiEnvelope(value: unknown): TrafficV2Bundle {
-  if (!isTrafficV2ApiEnvelope(value)) throw new Error('Payload traffic-report-v2 không hợp lệ.');
-  const dimensions = Object.fromEntries(Object.entries(value.dimensions).map(([dimension, rows]) => [
+function mapDimensionMap(
+  input: Partial<Record<TrafficDimension, TrafficV2ApiDimensionRow[]>> | undefined,
+): Partial<Record<TrafficDimension, TrafficV2DimensionRow[]>> {
+  if (!input) return {};
+  return Object.fromEntries(Object.entries(input).map(([dimension, rows]) => [
     dimension,
     rows?.map((row) => ({
       ...mapMetric(row),
@@ -530,7 +615,13 @@ export function decodeTrafficV2ApiEnvelope(value: unknown): TrafficV2Bundle {
       flightShare: row.flight_share,
       paxShare: row.pax_share,
     })),
-  ])) as TrafficV2Bundle['dimensions'];
+  ])) as Partial<Record<TrafficDimension, TrafficV2DimensionRow[]>>;
+}
+
+export function decodeTrafficV2ApiEnvelope(value: unknown): TrafficV2Bundle {
+  if (!isTrafficV2ApiEnvelope(value)) throw new Error('Payload traffic-report-v2 không hợp lệ.');
+  const dimensions = mapDimensionMap(value.dimensions);
+  const comparisonDimensions = mapDimensionMap(value.comparison_dimensions);
   return {
     version: {
       contractVersion: value.contract_version,
@@ -540,6 +631,7 @@ export function decodeTrafficV2ApiEnvelope(value: unknown): TrafficV2Bundle {
       dataVersion: value.data_version,
       filterHash: value.filter_hash,
       sourceMode: value.source_mode,
+      ...(value.projection_refreshed_at ? { projectionRefreshedAt: value.projection_refreshed_at } : {}),
     },
     filter: value.normalized_filter,
     comparisonMode: value.normalized_filter.comp,
@@ -552,6 +644,8 @@ export function decodeTrafficV2ApiEnvelope(value: unknown): TrafficV2Bundle {
     },
     timeline: value.timeline.map(mapTimelinePoint),
     dimensions,
+    comparisonDimensions,
+    dimensionsTruncated: Boolean(value.dimensions_truncated),
     report: {
       minOpsDate: value.report.min_ops_date,
       maxOpsDate: value.report.max_ops_date,

@@ -18,11 +18,13 @@ import {
   type TrafficType,
 } from '@/lib/trafficReportContract';
 import {
+  buildV2DailyTimelineFromSummary,
+  buildV2MonthlyTimelineFromSummary,
   fetchTrafficReportV2MonthlyTimeline,
   fetchTrafficReportV2TimelinePage,
   TrafficReportVersionChangedError,
 } from '@/lib/trafficReportDataAdapter';
-import type { TrafficV2ApiMonthlyTimelinePoint } from '@/lib/trafficReportV2Contract';
+import type { TrafficV2ApiMonthlyTimelinePoint, TrafficV2Bundle } from '@/lib/trafficReportV2Contract';
 import { countCalendarMonths, shouldUseMonthlyTrend } from '@/lib/trafficReportTrendGranularity';
 import { formatUiError } from '@/lib/uiDisplayText';
 import { TrafficTrendTable } from './TrafficTrendTable';
@@ -104,20 +106,30 @@ async function readJson(response: Response): Promise<unknown> {
   return response.json().catch(() => null);
 }
 
-export function TrafficReportTrend({ filter, scope, readVersion = 'v1', expectedWatermark, readVersionToken, comparison, comparisonLabel, onScopeChange, onVersionChanged }: {
+export function TrafficReportTrend({ filter, scope, readVersion = 'v1', expectedWatermark, readVersionToken, summaryBundle, comparison, comparisonLabel, onScopeChange, onVersionChanged }: {
   filter: NormalizedTrafficReportFilter;
   scope: TrafficType;
   readVersion?: 'v1' | 'v2';
   expectedWatermark?: number;
   readVersionToken?: string;
+  summaryBundle?: TrafficV2Bundle | null;
   comparison?: TrafficReportBundle['kpis']['comparison'] | null;
   comparisonLabel?: string;
   onScopeChange: (scope: TrafficType) => void;
   onVersionChanged?: () => void;
 }) {
-  const [rows, setRows] = useState<TrafficTimelinePoint[]>([]);
-  const [monthlyRows, setMonthlyRows] = useState<TrafficV2ApiMonthlyTimelinePoint[]>([]);
-  const [loading, setLoading] = useState(true);
+  const canReuseSummary = readVersion === 'v2' && scope === 'all' && Boolean(summaryBundle);
+  const summaryDailyRows = useMemo(
+    () => (canReuseSummary && summaryBundle ? buildV2DailyTimelineFromSummary(summaryBundle) : []),
+    [canReuseSummary, summaryBundle],
+  );
+  const summaryMonthlyRows = useMemo(
+    () => (canReuseSummary && summaryBundle ? buildV2MonthlyTimelineFromSummary(summaryBundle.timeline) : []),
+    [canReuseSummary, summaryBundle],
+  );
+  const [rows, setRows] = useState<TrafficTimelinePoint[]>(() => summaryDailyRows);
+  const [monthlyRows, setMonthlyRows] = useState<TrafficV2ApiMonthlyTimelinePoint[]>(() => summaryMonthlyRows);
+  const [loading, setLoading] = useState(() => !canReuseSummary);
   const [error, setError] = useState<string | null>(null);
   const [pointerIndex, setPointerIndex] = useState<number | null>(null);
   const [keyboardIndex, setKeyboardIndex] = useState<number | null>(null);
@@ -134,9 +146,16 @@ export function TrafficReportTrend({ filter, scope, readVersion = 'v1', expected
 
   const load = useCallback(async () => {
     controllerRef.current?.abort();
+    closeInteractions();
+    if (canReuseSummary) {
+      setRows(summaryDailyRows);
+      setMonthlyRows(summaryMonthlyRows);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     const controller = new AbortController();
     controllerRef.current = controller;
-    closeInteractions();
     setLoading(true);
     setError(null);
     try {
@@ -191,7 +210,7 @@ export function TrafficReportTrend({ filter, scope, readVersion = 'v1', expected
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [closeInteractions, expectedWatermark, filter, monthlyMode, onVersionChanged, readVersion, readVersionToken, scope]);
+  }, [canReuseSummary, closeInteractions, expectedWatermark, filter, monthlyMode, onVersionChanged, readVersion, readVersionToken, scope, summaryDailyRows, summaryMonthlyRows]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
@@ -553,7 +572,7 @@ export function TrafficReportTrend({ filter, scope, readVersion = 'v1', expected
         <p className="mt-2 text-xs leading-5 text-slate-500">Di chuột, chạm hoặc dùng phím mũi tên để xem từng {monthlyMode ? 'tháng' : 'ngày'}. Chạm ra ngoài hoặc nhấn Escape để đóng. Khoảng đứt biểu thị kỳ chưa có số liệu sản lượng khách.</p>
         <p className="sr-only" aria-live="polite">{activeRow ? `${activeRow.label}: ${formatNumber(activeRow.flights)} chuyến, sản lượng khách ${formatNumber(activeRow.reported_pax)}.` : ''}</p>
 
-        <TrafficTrendTable monthlyRows={monthlyRows} fallbackDailyRows={rows} filter={filter} scope={scope} readVersion={readVersion} expectedWatermark={expectedWatermark} readVersionToken={readVersionToken} onVersionChanged={onVersionChanged} />
+        <TrafficTrendTable monthlyRows={monthlyRows} fallbackDailyRows={rows} filter={filter} scope={scope} readVersion={readVersion} expectedWatermark={expectedWatermark} readVersionToken={readVersionToken} useLocalSummary={canReuseSummary} onVersionChanged={onVersionChanged} />
       </> : null}
     </section>
   );

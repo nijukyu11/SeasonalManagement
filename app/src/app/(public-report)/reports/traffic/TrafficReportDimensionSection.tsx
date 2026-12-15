@@ -15,11 +15,14 @@ import {
 } from '@/lib/trafficReportContract';
 import {
   buildTrafficReportV2DimensionUrl,
+  buildV2ComparisonDimensionMap,
+  buildV2DimensionPageFromSummary,
+  buildV2DimensionShareFromSummary,
   fetchTrafficReportV2DimensionPage,
   fetchTrafficReportV2DimensionShare,
   TrafficReportVersionChangedError,
 } from '@/lib/trafficReportDataAdapter';
-import type { TrafficDimensionShareResponse } from '@/lib/trafficReportV2Contract';
+import type { TrafficDimensionShareResponse, TrafficV2Bundle } from '@/lib/trafficReportV2Contract';
 import { formatUiError } from '@/lib/uiDisplayText';
 import { ScopeSelector } from './TrafficReportTrend';
 import { TrafficDimensionShareDonut } from './TrafficDimensionShareDonut';
@@ -71,7 +74,7 @@ function legacyDimensionShare(
   };
 }
 
-export function TrafficReportDimensionSection({ kind, filter, scope, marketDimension = 'route', readVersion = 'v1', expectedWatermark, readVersionToken, comparisonRange, onScopeChange, onMarketDimensionChange, onVersionChanged }: {
+export function TrafficReportDimensionSection({ kind, filter, scope, marketDimension = 'route', readVersion = 'v1', expectedWatermark, readVersionToken, summaryBundle, comparisonRange, onScopeChange, onMarketDimensionChange, onVersionChanged }: {
   kind: 'market' | 'airline';
   filter: NormalizedTrafficReportFilter;
   scope: TrafficType;
@@ -79,20 +82,24 @@ export function TrafficReportDimensionSection({ kind, filter, scope, marketDimen
   readVersion?: 'v1' | 'v2';
   expectedWatermark?: number;
   readVersionToken?: string;
+  summaryBundle?: TrafficV2Bundle | null;
   comparisonRange?: { from: string; to: string; mode?: string } | null;
   onScopeChange: (scope: TrafficType) => void;
   onMarketDimensionChange?: (dimension: TrafficMarketDimension) => void;
   onVersionChanged?: () => void;
 }) {
   const dimension: TrafficDimension = kind === 'airline' ? 'airline' : marketDimension;
+  const canReuseSummary = readVersion === 'v2' && scope === 'all' && Boolean(summaryBundle);
+  const dimensionsTruncated = Boolean(canReuseSummary && summaryBundle?.dimensionsTruncated);
   const [sort, setSort] = useState<TrafficDimensionSort>('flights');
   const [page, setPage] = useState(1);
+  const [searchQuery, setSearchQuery] = useState('');
   const [data, setData] = useState<TrafficDimensionResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !canReuseSummary);
   const [error, setError] = useState<string | null>(null);
   const [flightShare, setFlightShare] = useState<TrafficDimensionShareResponse | null>(null);
   const [paxShare, setPaxShare] = useState<TrafficDimensionShareResponse | null>(null);
-  const [shareLoading, setShareLoading] = useState(true);
+  const [shareLoading, setShareLoading] = useState(() => !canReuseSummary);
   const [flightShareError, setFlightShareError] = useState<string | null>(null);
   const [paxShareError, setPaxShareError] = useState<string | null>(null);
   const [comparisonMap, setComparisonMap] = useState<Record<string, TrafficDimensionRow> | null>(null);
@@ -102,6 +109,26 @@ export function TrafficReportDimensionSection({ kind, filter, scope, marketDimen
 
   const loadTable = useCallback(async () => {
     tableControllerRef.current?.abort();
+    if (canReuseSummary && summaryBundle) {
+      const pageData = buildV2DimensionPageFromSummary(summaryBundle, dimension, sort, page, 20, searchQuery);
+      const compMap = buildV2ComparisonDimensionMap(summaryBundle, dimension);
+      setData(pageData);
+      setComparisonMap(compMap);
+      if (compMap && !summaryBundle.dimensionsTruncated) {
+        let totalFlights = 0;
+        let totalPax = 0;
+        for (const row of Object.values(compMap)) {
+          if (row.flights != null && Number.isFinite(row.flights)) totalFlights += row.flights;
+          if (row.reported_pax != null && Number.isFinite(row.reported_pax)) totalPax += row.reported_pax;
+        }
+        setComparisonTotals({ flights: totalFlights, pax: totalPax });
+      } else {
+        setComparisonTotals(compMap ? { flights: summaryBundle.comparison.flights, pax: summaryBundle.comparison.reportedPax ?? 0 } : null);
+      }
+      setError(null);
+      setLoading(false);
+      return;
+    }
     const controller = new AbortController();
     tableControllerRef.current = controller;
     setLoading(true);
@@ -173,10 +200,26 @@ export function TrafficReportDimensionSection({ kind, filter, scope, marketDimen
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [comparisonRange, dimension, expectedWatermark, filter, onVersionChanged, page, readVersion, readVersionToken, scope, sort]);
+  }, [canReuseSummary, comparisonRange, dimension, expectedWatermark, filter, onVersionChanged, page, readVersion, readVersionToken, scope, searchQuery, sort, summaryBundle]);
 
   const loadShares = useCallback(async () => {
     shareControllerRef.current?.abort();
+    if (canReuseSummary && summaryBundle) {
+      if (summaryBundle.dimensionsTruncated) {
+        setFlightShare(null);
+        setPaxShare(null);
+        setFlightShareError(null);
+        setPaxShareError(null);
+        setShareLoading(false);
+        return;
+      }
+      setFlightShare(buildV2DimensionShareFromSummary(summaryBundle, dimension, 'flights'));
+      setPaxShare(buildV2DimensionShareFromSummary(summaryBundle, dimension, 'reported_pax'));
+      setFlightShareError(null);
+      setPaxShareError(null);
+      setShareLoading(false);
+      return;
+    }
     const controller = new AbortController();
     shareControllerRef.current = controller;
     setShareLoading(true);
@@ -204,7 +247,7 @@ export function TrafficReportDimensionSection({ kind, filter, scope, marketDimen
     if (paxResult.status === 'fulfilled') setPaxShare(paxResult.value);
     else { setPaxShare(null); setPaxShareError(handleVersion(paxResult.reason)); }
     setShareLoading(false);
-  }, [dimension, expectedWatermark, filter, onVersionChanged, readVersion, readVersionToken, scope]);
+  }, [canReuseSummary, dimension, expectedWatermark, filter, onVersionChanged, readVersion, readVersionToken, scope, summaryBundle]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void loadTable(), 0);
@@ -284,22 +327,40 @@ export function TrafficReportDimensionSection({ kind, filter, scope, marketDimen
       </fieldset> : null}
 
       <div className="mt-6 grid gap-5">
-        <article className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
-          <h3 className="text-balance text-xl font-bold text-slate-950">{topTitle}</h3>
-          <p className="mt-1 text-pretty text-sm leading-6 text-slate-600">Hai biểu đồ được xếp hạng độc lập để phản ánh đúng nhóm dẫn đầu của từng chỉ tiêu.</p>
-          <div className="mt-5 grid gap-4 xl:grid-cols-2">
-            <TrafficDimensionShareDonut title="Tỷ trọng số chuyến" data={flightShare} loading={shareLoading} error={flightShareError} onRetry={() => void loadShares()} />
-            <TrafficDimensionShareDonut title="Tỷ trọng sản lượng khách" data={paxShare} loading={shareLoading} error={paxShareError} onRetry={() => void loadShares()} />
+        {dimensionsTruncated ? (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950" role="status">
+            <p className="font-semibold">Danh sách vượt quá giới hạn hiển thị 732 nhóm.</p>
+            <p className="mt-1 text-xs leading-5 text-amber-900">Biểu đồ tỷ trọng Top 10 và phần còn lại tạm ẩn để tránh suy diễn sai tổng từ tập dữ liệu bị cắt. Hãy thu hẹp bộ lọc hoặc xuất file báo cáo đầy đủ.</p>
           </div>
-
-        </article>
+        ) : (
+          <article className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
+            <h3 className="text-balance text-xl font-bold text-slate-950">{topTitle}</h3>
+            <p className="mt-1 text-pretty text-sm leading-6 text-slate-600">Hai biểu đồ được xếp hạng độc lập để phản ánh đúng nhóm dẫn đầu của từng chỉ tiêu.</p>
+            <div className="mt-5 grid gap-4 xl:grid-cols-2">
+              <TrafficDimensionShareDonut title="Tỷ trọng số chuyến" data={flightShare} loading={shareLoading} error={flightShareError} onRetry={() => void loadShares()} />
+              <TrafficDimensionShareDonut title="Tỷ trọng sản lượng khách" data={paxShare} loading={shareLoading} error={paxShareError} onRetry={() => void loadShares()} />
+            </div>
+          </article>
+        )}
 
         <article className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div><h3 className="text-balance text-lg font-bold text-slate-950">Bảng dữ liệu {groupLabel.toLocaleLowerCase('vi-VN')}</h3><p className="mt-1 text-xs text-slate-600">Số liệu được tổng hợp theo đúng phạm vi đang chọn.</p></div>
             <div className="flex flex-wrap items-end gap-2 print:hidden report-no-print">
+              {canReuseSummary ? (
+                <label className="text-xs font-semibold text-slate-700">
+                  <span className="sr-only">Tìm nhanh {groupLabel.toLocaleLowerCase('vi-VN')}</span>
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(event) => { setSearchQuery(event.target.value); setPage(1); }}
+                    placeholder={`Tìm ${groupLabel.toLocaleLowerCase('vi-VN')}…`}
+                    className="report-focus min-h-10 w-44 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400"
+                  />
+                </label>
+              ) : null}
               <label className="text-xs font-semibold text-slate-700">Sắp xếp
-                <select className="report-focus ml-2 min-h-11 rounded-lg border border-slate-300 bg-white px-3 text-sm focus-visible:outline-blue-900 focus-visible:ring-2 focus-visible:ring-blue-900 focus-visible:ring-offset-2" value={sort} onChange={(event) => { setSort(event.target.value as TrafficDimensionSort); setPage(1); }}>
+                <select className="report-focus ml-2 min-h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm focus-visible:outline-blue-900 focus-visible:ring-2 focus-visible:ring-blue-900 focus-visible:ring-offset-2" value={sort} onChange={(event) => { setSort(event.target.value as TrafficDimensionSort); setPage(1); }}>
                   <option value="flights">Số chuyến</option>
                   <option value="reported_pax">Sản lượng khách</option>
                   <option value="flight_share">Tỷ trọng chuyến</option>
@@ -307,7 +368,7 @@ export function TrafficReportDimensionSection({ kind, filter, scope, marketDimen
                   <option value="label">Tên</option>
                 </select>
               </label>
-              <a className="report-focus inline-flex min-h-11 items-center rounded-lg border border-blue-900 px-3 text-sm font-bold text-blue-900 hover:bg-blue-50 focus-visible:outline-blue-900 focus-visible:ring-2 focus-visible:ring-blue-900 focus-visible:ring-offset-2" href={exportHref}>Tải bảng dữ liệu</a>
+              <a className="report-focus inline-flex min-h-10 items-center rounded-lg border border-blue-900 px-3 text-sm font-bold text-blue-900 hover:bg-blue-50 focus-visible:outline-blue-900 focus-visible:ring-2 focus-visible:ring-blue-900 focus-visible:ring-offset-2" href={exportHref}>Tải bảng dữ liệu</a>
             </div>
           </div>
 

@@ -11,12 +11,18 @@ import {
   buildTrafficReportV2MonthDetailUrl,
   buildTrafficReportV2MonthlyTimelineUrl,
   buildTrafficReportV2OverviewUrl,
+  buildTrafficReportV2RegularFlightsUrl,
+  buildV2ComparisonDimensionMap,
+  buildV2DimensionShareFromSummary,
   fetchTrafficReportV2Bundle,
   fetchTrafficReportV2DimensionPage,
   fetchTrafficReportV2DimensionShare,
   fetchTrafficReportV2MonthDetail,
   fetchTrafficReportV2MonthlyTimeline,
+  fetchTrafficReportV2RegularFlights,
+  fetchTrafficReportV2SummaryBundle,
   fetchTrafficReportV2TimelinePage,
+  fetchTrafficReportV2Version,
   toTrafficReportPresentationBundle,
 } from './trafficReportDataAdapter.ts';
 import {
@@ -221,6 +227,14 @@ test('adapter decodes the aggregate bundle and omits browser credentials', async
   assert.deepEqual(capturedInit?.headers, { Accept: 'application/json' });
 });
 
+test('a stale snapshot shows the publication time rather than the request time', () => {
+  const published = '2026-08-30T21:00:00.000Z';
+  const snapshot = decodeTrafficV2ApiEnvelope({ ...payload(), source_mode: 'snapshot-fallback', projection_refreshed_at: published });
+  const projection = toTrafficReportPresentationBundle(snapshot).metadata.projection;
+  assert.equal(projection?.status, 'stale');
+  assert.equal(projection?.refreshed_at, published);
+});
+
 test('adapter maps live v2 to the existing Report presentation without losing true zero', () => {
   const live = decodeTrafficV2ApiEnvelope(payload());
   const reportBundle = toTrafficReportPresentationBundle(live);
@@ -367,4 +381,63 @@ test('adapter maps future null flight rows to completeness: missing', () => {
   assert.equal(futurePoint?.completeness, 'missing');
   assert.equal(futurePoint?.flights, null);
   assert.equal(futurePoint?.status, 'future');
+});
+
+test('adapter builds canonical summary, regular-flights (hours 0 and 23), and version requests', async () => {
+  const summaryUrl = buildTrafficReportV2OverviewUrl(filter, 55, { detail: 'summary' });
+  assert.equal(
+    summaryUrl,
+    '/api/report/v2/overview?from=2026-08-01&to=2026-08-31&airline=VN&detail=summary&expected_watermark=55',
+  );
+
+  const hour0Url = buildTrafficReportV2RegularFlightsUrl(filter, 0, 'rv1.dGVzdA.c2ln', 55);
+  assert.equal(
+    hour0Url,
+    '/api/report/v2/regular-flights?from=2026-08-01&to=2026-08-31&airline=VN&hour=0&expected_watermark=55&read_version=rv1.dGVzdA.c2ln',
+  );
+  const hour23Url = buildTrafficReportV2RegularFlightsUrl(filter, 23, 'rv1.dGVzdA.c2ln');
+  assert.equal(
+    hour23Url,
+    '/api/report/v2/regular-flights?from=2026-08-01&to=2026-08-31&airline=VN&hour=23&read_version=rv1.dGVzdA.c2ln',
+  );
+
+  const regular = await fetchTrafficReportV2RegularFlights(filter, 0, 55, 'rv1.dGVzdA.c2ln', {
+    fetchImpl: (async () => Response.json({
+      contract_version: 'traffic-report-v2',
+      data_as_of: '2026-08-31T04:00:00.000Z',
+      source_watermark: 55,
+      data_version: 1,
+      filter_hash: 'a'.repeat(64),
+      source_mode: 'live',
+      read_version_token: 'rv1.dGVzdA.c2ln',
+      hour: 0,
+      regular_flights: { arrivals: [], departures: [] },
+    })) as typeof fetch,
+  });
+  assert.equal(regular.hour, 0);
+
+  const version = await fetchTrafficReportV2Version({
+    fetchImpl: (async (input) => {
+      assert.equal(String(input), '/api/report/v2/version');
+      return Response.json({
+        contract_version: 'traffic-report-v2',
+        source_watermark: 55,
+        data_version: 1,
+        source_mode: 'live',
+        projection_refreshed_at: '2026-08-31T04:00:00.000Z',
+        business_date: '2026-08-31',
+      });
+    }) as typeof fetch,
+  });
+  assert.equal(version.business_date, '2026-08-31');
+
+  const truncatedBundle = await fetchTrafficReportV2SummaryBundle(filter, {
+    fetchImpl: (async () => Response.json({
+      ...payload(55),
+      dimensions_truncated: true,
+      comparison_dimensions: {},
+    })) as typeof fetch,
+  });
+  assert.equal(buildV2DimensionShareFromSummary(truncatedBundle, 'airline', 'flights'), null);
+  assert.equal(buildV2ComparisonDimensionMap(truncatedBundle, 'airline'), null);
 });

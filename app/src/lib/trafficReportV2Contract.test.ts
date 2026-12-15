@@ -247,3 +247,36 @@ test('traffic-report-v2 validates flight_category breakdown when present and all
   invalidCategory.report.breakdowns.flight_category = [{}] as unknown as typeof withCategory.report.breakdowns.flight_category;
   assert.equal(isTrafficV2ApiEnvelope(invalidCategory), false);
 });
+
+test('traffic-report-v2 decodes summary comparison_dimensions and dimensions_truncated while staying backwards compatible', () => {
+  const withoutSummaryFields = decodeTrafficV2ApiEnvelope(payload());
+  assert.deepEqual(withoutSummaryFields.comparisonDimensions, {});
+  assert.equal(withoutSummaryFields.dimensionsTruncated, false);
+
+  const summaryPayload = {
+    ...payload(),
+    comparison_dimensions: {
+      airline: [{
+        dimension: 'airline' as const,
+        key: 'vn',
+        label: 'VN',
+        flights: 5,
+        arrivals: 3,
+        departures: 2,
+        reported_pax: 500,
+        reported_legs: 5,
+        due_legs: 5,
+        missing_due_legs: 0,
+        true_zero_reported_legs: 0,
+        flight_share: 1,
+        pax_share: 1,
+        status: 'complete' as const,
+      }],
+    },
+    dimensions_truncated: true,
+  };
+  const decoded = decodeTrafficV2ApiEnvelope(summaryPayload);
+  assert.equal(decoded.dimensionsTruncated, true);
+  assert.equal(decoded.comparisonDimensions.airline?.[0]?.key, 'vn');
+  assert.equal(decoded.comparisonDimensions.route, undefined);
+});

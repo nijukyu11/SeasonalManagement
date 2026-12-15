@@ -9,6 +9,8 @@ export type TrafficDatePreset = '7d' | '30d' | 'ytd';
 export type TrafficMarketDimension = 'route' | 'country';
 export type TrafficDimension = TrafficMarketDimension | 'airline';
 export type TrafficDimensionSort = 'flights' | 'reported_pax' | 'flight_share' | 'pax_share' | 'label';
+export type TrafficReportTab = 'overview' | 'trend' | 'market' | 'airline' | 'peak-hour' | 'fleet' | 'details';
+export const TRAFFIC_REPORT_TABS: readonly TrafficReportTab[] = ['overview', 'trend', 'market', 'airline', 'peak-hour', 'fleet', 'details'] as const;
 
 export interface TrafficReportFilter {
   from: string | null;
@@ -28,6 +30,7 @@ export interface NormalizedTrafficReportFilter extends Omit<TrafficReportFilter,
 
 export interface TrafficReportPageState {
   filter: TrafficReportFilter;
+  tab: TrafficReportTab;
   trendType: TrafficType;
   marketDimension: TrafficMarketDimension;
   marketType: TrafficType;
@@ -284,7 +287,7 @@ export interface TrafficReportBundle {
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const LIST_PARAMS = ['airline', 'route', 'country'] as const;
 const ALLOWED_PARAMS = new Set(['from', 'to', 'type', ...LIST_PARAMS, 'comp', 'tz']);
-const PAGE_ONLY_PARAMS = ['trend_type', 'market_dimension', 'market_type', 'airline_type'] as const;
+const PAGE_ONLY_PARAMS = ['tab', 'trend_type', 'market_dimension', 'market_type', 'airline_type'] as const;
 const PAGE_ALLOWED_PARAMS = new Set([...ALLOWED_PARAMS, ...PAGE_ONLY_PARAMS]);
 
 function shiftIsoDate(value: string, days: number): string {
@@ -403,8 +406,11 @@ export function parseTrafficReportPageState(input: URLSearchParams): TrafficRepo
   const filter = parseTrafficReportSearchParams(apiParams);
   const marketDimension = input.get('market_dimension') ?? 'route';
   if (!['route', 'country'].includes(marketDimension)) throw new Error('Chiều phân tích thị trường không hợp lệ.');
+  const rawTab = input.get('tab') ?? 'overview';
+  if (!TRAFFIC_REPORT_TABS.includes(rawTab as TrafficReportTab)) throw new Error('Tab báo cáo không hợp lệ.');
   return {
     filter: { ...filter, type: 'all' },
+    tab: rawTab as TrafficReportTab,
     trendType: parseTrafficType(input.get('trend_type'), legacyType),
     marketDimension: marketDimension as TrafficMarketDimension,
     marketType: parseTrafficType(input.get('market_type'), legacyType),
@@ -414,6 +420,7 @@ export function parseTrafficReportPageState(input: URLSearchParams): TrafficRepo
 
 export function toTrafficReportPageSearchParams(state: TrafficReportPageState): URLSearchParams {
   const output = toTrafficReportSearchParams({ ...state.filter, type: 'all' });
+  if (state.tab && state.tab !== 'overview') output.set('tab', state.tab);
   if (state.trendType !== 'all') output.set('trend_type', state.trendType);
   if (state.marketDimension !== 'route') output.set('market_dimension', state.marketDimension);
   if (state.marketType !== 'all') output.set('market_type', state.marketType);

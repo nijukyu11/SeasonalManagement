@@ -46,6 +46,7 @@ export function TrafficTrendTable({
   readVersion,
   expectedWatermark,
   readVersionToken,
+  useLocalSummary = false,
   onVersionChanged,
 }: {
   monthlyRows: TrafficV2ApiMonthlyTimelinePoint[];
@@ -55,6 +56,7 @@ export function TrafficTrendTable({
   readVersion: 'v1' | 'v2';
   expectedWatermark?: number;
   readVersionToken?: string;
+  useLocalSummary?: boolean;
   onVersionChanged?: () => void;
 }) {
   const [openMonths, setOpenMonths] = useState<Set<string>>(new Set());
@@ -65,7 +67,7 @@ export function TrafficTrendTable({
 
   const loadMonth = useCallback(async (month: string) => {
     if (detailsByMonth[month] || loadingMonths.has(month)) return;
-    if (readVersion === 'v1') {
+    if (readVersion === 'v1' || (useLocalSummary && scope === 'all' && fallbackDailyRows.length > 0)) {
       setDetailsByMonth((current) => ({ ...current, [month]: fallbackDailyRows.filter((row) => row.ops_date.startsWith(`${month}-`)) }));
       return;
     }
@@ -89,7 +91,7 @@ export function TrafficTrendTable({
     } finally {
       if (!controller.signal.aborted) setLoadingMonths((current) => { const next = new Set(current); next.delete(month); return next; });
     }
-  }, [detailsByMonth, expectedWatermark, fallbackDailyRows, filter, loadingMonths, onVersionChanged, readVersion, readVersionToken, scope]);
+  }, [detailsByMonth, expectedWatermark, fallbackDailyRows, filter, loadingMonths, onVersionChanged, readVersion, readVersionToken, scope, useLocalSummary]);
 
   useEffect(() => {
     const controllers = controllersRef.current;
@@ -110,16 +112,6 @@ export function TrafficTrendTable({
       if (!detailsByMonth[month]) void loadMonth(month);
     }
   }, [detailsByMonth, loadMonth, monthlyRows]);
-
-  useEffect(() => {
-    const handleBeforePrint = () => {
-      openAllMonths();
-    };
-    window.addEventListener('beforeprint', handleBeforePrint);
-    return () => {
-      window.removeEventListener('beforeprint', handleBeforePrint);
-    };
-  }, [openAllMonths]);
 
   const onToggle = (month: string, event: SyntheticEvent<HTMLDetailsElement>) => {
     const isOpen = event.currentTarget.open;

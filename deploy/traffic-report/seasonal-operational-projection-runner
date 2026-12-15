@@ -78,6 +78,7 @@ listen_forever() {
 
 refresh_until_fresh() {
   local attempt status is_fresh was_fresh source_watermark observed_watermark needs_reconcile
+  local failure cooldown="${lock_file}.reconcile-after" retry_at
   for attempt in $(/usr/bin/seq 1 "$max_attempts"); do
     status="$(projection_status)"
     if [[ -z "$status" ]]; then
@@ -97,10 +98,32 @@ refresh_until_fresh() {
     else
       log info projection_stale "attempt=$attempt source_watermark=$(json_field "$status" source_watermark) current_watermark=$(json_field "$status" current_watermark)"
     fi
-    if ! "${psql[@]}" -Atc "begin; set local lock_timeout = '5s'; set local statement_timeout = '240s'; select reporting.refresh_operational_canonical_legs_v1(); commit;" >/dev/null; then
-      emit_alert err projection_refresh_failed "attempt=$attempt"
-      return 1
+    if [[ -s "$cooldown" ]]; then
+      read -r retry_at < "$cooldown"
+      if (( $(date +%s) < retry_at )); then
+        log warning projection_cooling_down "retry_at=$retry_at"
+        return 1
+      fi
     fi
+    if ! failure="$("${psql[@]}" -v VERBOSITY=verbose -Atc "begin; set local lock_timeout = '5s'; set local statement_timeout = '240s'; select reporting.refresh_operational_canonical_legs_v1(); commit;" 2>&1)"; then
+      if [[ "$failure" == *23505:* ]]; then
+        emit_alert warning projection_key_conflict "attempt=$attempt forcing full reconciliation"
+        if ! "${psql[@]}" -Atc "begin; set local lock_timeout = '5s'; set local statement_timeout = '240s'; select reporting.refresh_operational_canonical_legs_v1(true); commit;"; then
+          printf '%s\n' "$(( $(date +%s) + 900 ))" > "$cooldown"
+          emit_alert err projection_reconcile_failed 'retry_after_seconds=900'
+          return 1
+        fi
+      elif [[ "$failure" =~ (40001|40P01|55P03|08[0-9A-Z]{3}):|connection\ refused|server\ closed ]] && (( attempt < max_attempts )); then
+        log warning projection_transient_failure "attempt=$attempt"
+        /usr/bin/sleep "$((2 ** (attempt - 1)))"
+        continue
+      else
+        printf '%s\n' "$failure" >&2
+        emit_alert err projection_refresh_failed "attempt=$attempt"
+        return 1
+      fi
+    fi
+    if [[ -e "$cooldown" ]]; then /usr/bin/rm -f "$cooldown"; fi
 
     status="$(projection_status)"
     is_fresh="$(json_field "$status" is_fresh)"

@@ -24,9 +24,9 @@ const trendTableSource = readFileSync(join(process.cwd(), trendTablePath), 'utf8
 const donutSource = readFileSync(join(process.cwd(), donutPath), 'utf8');
 const trendGranularitySource = readFileSync(join(process.cwd(), trendGranularityPath), 'utf8');
 
-test('Report live cutover is flag-gated and pins every secondary read to one Report Read Version', () => {
+test('Report live cutover is flag-gated, uses single summary overview and pins every secondary read to one Report Read Version', () => {
   assert.match(clientSource, /NEXT_PUBLIC_TRAFFIC_REPORT_V2_ENABLED === '1'/);
-  assert.match(clientSource, /fetchTrafficReportV2Bundle/);
+  assert.match(clientSource, /fetchTrafficReportV2SummaryBundle/);
   assert.match(clientSource, /toTrafficReportPresentationBundle/);
   assert.match(trendSource, /fetchTrafficReportV2TimelinePage\(filter, scope, after, expectedWatermark, readVersionToken/);
   assert.match(dimensionSource, /fetchTrafficReportV2DimensionPage\(filter, dimension, scope/);
@@ -111,15 +111,19 @@ test('dimension table keeps only the four business measures', () => {
   assert.doesNotMatch(dimensionSource, />Trạng thái</);
 });
 
-test('overview uses three ordered flight and passenger cards without deriving scoped Pax', () => {
-  const totalIndex = clientSource.indexOf('label="Tổng"');
-  const arrivalIndex = clientSource.indexOf('label="Chuyến bay đến"');
-  const departureIndex = clientSource.indexOf('label="Chuyến bay đi"');
-  assert.ok(totalIndex >= 0 && totalIndex < arrivalIndex && arrivalIndex < departureIndex);
-  assert.match(clientSource, /label="Tổng"[\s\S]*?flights=\{current\?\.flights \?\? null\}[\s\S]*?pax=\{current\?\.reported_pax \?\? null\}/);
-  assert.match(clientSource, /label="Chuyến bay đến"[\s\S]*?flights=\{current\?\.arrivals \?\? null\}[\s\S]*?pax=\{current\?\.arrival_reported_pax \?\? null\}/);
-  assert.match(clientSource, /label="Chuyến bay đi"[\s\S]*?flights=\{current\?\.departures \?\? null\}[\s\S]*?pax=\{current\?\.departure_reported_pax \?\? null\}/);
-  assert.match(clientSource, /lg:grid-cols-3/);
+test('overview uses four ordered KPI cards and seven lazy tabs without deriving scoped Pax', () => {
+  const totalFlightsIdx = clientSource.indexOf('label="Tổng chuyến bay"');
+  const totalPaxIdx = clientSource.indexOf('label="Sản lượng khách"');
+  const arrivalIdx = clientSource.indexOf('label="Chuyến bay đến"');
+  const departureIdx = clientSource.indexOf('label="Chuyến bay đi"');
+  assert.ok(totalFlightsIdx >= 0 && totalFlightsIdx < totalPaxIdx && totalPaxIdx < arrivalIdx && arrivalIdx < departureIdx);
+  assert.match(clientSource, /label="Tổng chuyến bay"[\s\S]*?value=\{current\?\.flights \?\? null\}/);
+  assert.match(clientSource, /label="Sản lượng khách"[\s\S]*?value=\{current\?\.reported_pax \?\? null\}/);
+  assert.match(clientSource, /label="Chuyến bay đến"[\s\S]*?value=\{current\?\.arrivals \?\? null\}/);
+  assert.match(clientSource, /label="Chuyến bay đi"[\s\S]*?value=\{current\?\.departures \?\? null\}/);
+  assert.match(clientSource, /xl:grid-cols-4/);
+  assert.match(clientSource, /role="tablist"/);
+  assert.match(clientSource, /role="tabpanel"/);
   assert.doesNotMatch(clientSource, /(?:arrival_reported_pax|departure_reported_pax|reported_pax)\s*\/\s*2/);
 });
 
@@ -211,7 +215,7 @@ test('weekly operations uses a complete seven-day view and occupies a full repor
   assert.match(advancedChartsSource, /Array\.from\(\{ length: 7 \}/);
   assert.match(advancedChartsSource, /average_arrivals/);
   assert.match(advancedChartsSource, /average_departures/);
-  assert.match(clientSource, /<div className="mt-5">\s*<DayOfWeekChart/);
+  assert.match(clientSource, /<DayOfWeekChart/);
   assert.doesNotMatch(clientSource, />Nguồn (?:live|snapshot)|>Watermark/iu);
 });
 
@@ -267,13 +271,14 @@ test('public web formatters use Number.isFinite and render dash for non-finite v
   assert.match(advancedChartsSource, /Number\.isFinite\(value\) \? numberFormat\.format\(value\) : '—'/);
 });
 
-test('traffic report client handles comparison edge cases with neutral zero and new badge', () => {
+test('traffic report client handles comparison edge cases, snapshot-fallback lock, and version refresh banner', () => {
   assert.match(clientSource, /previous === 0\) \{\s*if \(current > 0\) return 'new';\s*if \(current === 0\) return 0;/);
   assert.match(clientSource, /value === 'new'/);
   assert.match(clientSource, /label \? `Mới · \$\{label\}` : 'Mới'/);
   assert.match(clientSource, /isZero\s*\?\s*'bg-slate-100 text-slate-700'/);
-  assert.match(clientSource, /window\.addEventListener\('beforeprint', handleBeforePrint\)/);
-  assert.match(clientSource, /window\.addEventListener\('afterprint', handleAfterPrint\)/);
+  assert.match(clientSource, /Có dữ liệu mới — Bấm để làm mới/);
+  assert.match(clientSource, /disabled=\{isSnapshotFallback\}/);
+  assert.match(clientSource, /fetchTrafficReportV2Version/);
 });
 
 test('dimension section uses sticky thead with filter bar offset and fixed numeric widths', () => {
@@ -285,12 +290,11 @@ test('dimension section uses sticky thead with filter bar offset and fixed numer
   assert.match(dimensionSource, /lg:overflow-visible/);
 });
 
-test('overview renders executive verdict banner with average pax per flight and market insights', () => {
-  assert.match(clientSource, /report-verdict-banner/);
-  assert.match(clientSource, /Nhận định tổng quan kỳ báo cáo/);
+test('overview renders quick summary with average pax per flight and market insights', () => {
+  assert.match(clientSource, /Nhận định nhanh kỳ báo cáo/);
   assert.match(clientSource, /current\?\.reported_legs \?\? bundle\?\.kpis\.pax_coverage\.reported_legs \?\? null/);
   assert.match(clientSource, /Math\.round\(current\.reported_pax \/ currentReportedLegs\)/);
-  assert.match(clientSource, /Khách TB\/chuyến/);
+  assert.match(clientSource, /khách\/chuyến/);
 });
 
 test('client tracks dynamic sticky filter bar height via ResizeObserver', () => {
@@ -304,7 +308,7 @@ test('workbook dialog defaults to MONTHLY_OVERVIEW_L2 and hides MASTER_OPERATION
   assert.match(workbookDialogSource, /enabledReportTypes\.size > 0 \? enabledReportTypes\.has\(value\) : reportTypeOrder\.includes\(value\)/);
 });
 
-test('monthly trend table supports print preload and full expansion', () => {
+test('monthly trend table supports full expansion and reuses summary daily rows when available', () => {
   assert.match(trendTableSource, /Mở toàn bộ chi tiết tháng/);
-  assert.match(trendTableSource, /window\.addEventListener\('beforeprint', handleBeforePrint\)/);
+  assert.match(trendTableSource, /useLocalSummary/);
 });

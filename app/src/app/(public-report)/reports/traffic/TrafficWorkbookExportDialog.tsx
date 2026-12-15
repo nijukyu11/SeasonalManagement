@@ -57,10 +57,14 @@ function initialDraft(filter: NormalizedTrafficReportFilter): TrafficWorkbookExp
   };
 }
 
-export function TrafficWorkbookExportDialog({ filter, minOpsDate, maxOpsDate }: {
+export function TrafficWorkbookExportDialog({ filter, minOpsDate, maxOpsDate, expectedWatermark, disabled = false, disabledReason, triggerClassName }: {
+  expectedWatermark?: number;
   filter: NormalizedTrafficReportFilter;
   minOpsDate: string;
   maxOpsDate: string;
+  disabled?: boolean;
+  disabledReason?: string;
+  triggerClassName?: string;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState(() => initialDraft(filter));
@@ -75,6 +79,7 @@ export function TrafficWorkbookExportDialog({ filter, minOpsDate, maxOpsDate }: 
   const exporting = !['idle', 'done'].includes(stage);
 
   const open = () => {
+    if (disabled) return;
     const next = initialDraft(filter);
     next.seasonCode = seasons.find((season) => season.from <= filter.from && season.to >= filter.to)?.code ?? seasons.at(-1)?.code ?? '';
     setDraft(next);
@@ -131,7 +136,10 @@ export function TrafficWorkbookExportDialog({ filter, minOpsDate, maxOpsDate }: 
         method: 'GET',
         credentials: 'omit',
         cache: 'no-store',
-        headers: { Accept: output === 'html' ? 'text/html' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+        headers: {
+          Accept: output === 'html' ? 'text/html' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          ...(expectedWatermark === undefined ? {} : { 'X-Report-Expected-Watermark': String(expectedWatermark) }),
+        },
       });
       setStage('rendering');
       if (!response.ok) {
@@ -222,9 +230,18 @@ export function TrafficWorkbookExportDialog({ filter, minOpsDate, maxOpsDate }: 
 
   return (
     <>
-      <button className="report-focus inline-flex min-h-11 items-center gap-2 rounded-lg bg-blue-900 px-4 text-sm font-bold text-white hover:bg-blue-950" type="button" onClick={open}>
+      <button
+        className={cn(
+          'report-focus inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#0e3b69] px-3.5 text-sm font-semibold text-white transition hover:bg-[#081322] disabled:cursor-not-allowed disabled:opacity-50',
+          triggerClassName,
+        )}
+        type="button"
+        disabled={disabled}
+        title={disabled ? (disabledReason ?? 'Không thể xuất file khi đang hiển thị bản lưu dự phòng.') : undefined}
+        onClick={open}
+      >
         <DownloadIcon />
-        Xuất báo cáo
+        <span>Xuất báo cáo</span>
       </button>
       <dialog
         ref={dialogRef}
