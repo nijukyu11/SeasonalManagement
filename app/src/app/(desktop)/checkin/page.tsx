@@ -1048,8 +1048,10 @@ function CheckInAllocationContent() {
       requestIds.current += 1;
     };
   }, []);
-  const operationalStoreMutating = useOperationalScheduleStore((s) => s.mutating || s.importing || Boolean(s.unresolvedAttempt));
+  const operationalStoreBusy = useOperationalScheduleStore((s) => s.mutating || s.importing);
   const unresolvedAttempt = useOperationalScheduleStore((s) => s.unresolvedAttempt);
+  const operationalStoreMutating = operationalStoreBusy || Boolean(unresolvedAttempt);
+  const operationalWriteActive = operationalMutating || operationalStoreBusy;
   useSessionScrollRestoration('checkin:gantt-scroll', ganttScrollRef);
   const syncSeasonId = season?.id ?? targetSeasonId;
   const { status: syncStatus, syncNow } = useSeasonSync(syncSeasonId, 'checkin');
@@ -3500,7 +3502,7 @@ function CheckInAllocationContent() {
   return (
     <div className="flex h-dvh overflow-hidden bg-surface text-on-surface font-sans" onClick={() => setContextMenu(null)}>
       <div className="flex h-dvh min-w-0 flex-1 flex-col bg-surface">
-        <header className="z-30 flex flex-none items-center justify-between border-b border-slate-200 bg-white/80 px-6 py-3 shadow-sm backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/80">
+        <header className="relative z-30 flex flex-none items-center justify-between border-b border-slate-200 bg-white/80 px-6 py-3 shadow-sm backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/80">
           <div>
             <h1 className="font-h3 text-h3 text-on-surface">Phân bổ quầy</h1>
             <p className="font-body-sm text-body-sm text-on-surface-variant">
@@ -3550,9 +3552,8 @@ function CheckInAllocationContent() {
               </>
             )}
           </div>
-        </header>
-        {unresolvedAttempt && (
-          <div role="status" className="flex flex-wrap items-center justify-between gap-3 border-b border-warning/30 bg-warning/10 px-6 py-2.5 text-sm text-on-surface">
+        {unresolvedAttempt && !operationalWriteActive && (
+          <div role="status" className="absolute right-4 top-full mt-2 flex w-max max-w-[calc(100%-2rem)] flex-wrap items-center gap-3 rounded-lg border border-warning/30 bg-surface-container px-4 py-2.5 text-sm text-on-surface shadow-lg">
             <div className="flex items-center gap-2">
               <span className="material-symbols-outlined text-[18px] text-warning">warning</span>
               <p className="text-pretty">
@@ -3561,14 +3562,14 @@ function CheckInAllocationContent() {
             </div>
             <button
               type="button"
-              disabled={operationalMutating}
               onClick={() => void handleRetryPendingMutation()}
               className="rounded border border-primary bg-primary px-3 py-1.5 font-semibold text-on-primary transition-opacity hover:opacity-90 disabled:opacity-50"
             >
-              {operationalMutating ? 'Đang gửi lại…' : 'Gửi lại yêu cầu'}
+              Gửi lại yêu cầu
             </button>
           </div>
         )}
+        </header>
 
         <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4">
           <section className="flex-none rounded-lg border border-surface-variant bg-surface-container-lowest shadow-sm">
@@ -3695,6 +3696,14 @@ function CheckInAllocationContent() {
                 <div className="flex items-center gap-2 text-xs font-semibold text-on-surface">
                   <span className="material-symbols-outlined text-[18px]">view_timeline</span>
                   Gantt phân bổ quầy
+                  <span role="status" className="flex size-3 shrink-0 items-center">
+                    {operationalWriteActive && (
+                      <>
+                        <span aria-hidden="true" className="size-full rounded-full border-2 border-primary/25 border-t-primary motion-safe:animate-spin" />
+                        <span className="sr-only">Đang lưu…</span>
+                      </>
+                    )}
+                  </span>
                 </div>
                 <div className="flex items-center gap-1">
                   <button
