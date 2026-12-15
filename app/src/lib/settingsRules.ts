@@ -83,8 +83,7 @@ export const DEFAULT_AIRLINE_COLORS: AirlineColorSetting[] = [
   { airlineCode: 'QV', color: '#003C71' },
 ];
 
-export const DEFAULT_GATE_RESOURCES: GateResource[] = Array.from({ length: 10 }, (_, index) => {
-  const gate = index + 1;
+export const DEFAULT_GATE_RESOURCES: GateResource[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17, 18].map((gate) => {
   return {
     id: `GATE_${gate}`,
     label: String(gate),
@@ -98,7 +97,7 @@ export const DEFAULT_GATE_RESOURCES: GateResource[] = Array.from({ length: 10 },
 export const DEFAULT_GATE_GROUPS: GateGroup[] = [
   {
     id: 'GATE_GROUP_1_3',
-    name: 'Gate 1-3',
+    name: 'Remote Gate 1',
     gateIds: ['GATE_1', 'GATE_2', 'GATE_3'],
     sortOrder: 1,
     createdAt: 0,
@@ -106,16 +105,16 @@ export const DEFAULT_GATE_GROUPS: GateGroup[] = [
   },
   {
     id: 'GATE_GROUP_PBB',
-    name: 'Gate PBB',
-    gateIds: ['GATE_4', 'GATE_5', 'GATE_6', 'GATE_7'],
+    name: 'PBB',
+    gateIds: ['GATE_4', 'GATE_5', 'GATE_6', 'GATE_7', 'GATE_8', 'GATE_9', 'GATE_10'],
     sortOrder: 2,
     createdAt: 0,
     updatedAt: 0,
   },
   {
     id: 'GATE_GROUP_8_10',
-    name: 'Gate 8-10',
-    gateIds: ['GATE_8', 'GATE_9', 'GATE_10'],
+    name: 'Remote Gate 2',
+    gateIds: ['GATE_16', 'GATE_17', 'GATE_18'],
     sortOrder: 3,
     createdAt: 0,
     updatedAt: 0,
@@ -123,10 +122,15 @@ export const DEFAULT_GATE_GROUPS: GateGroup[] = [
 ];
 
 export const DEFAULT_STAND_GATE_MAPPINGS: StandGateMapping[] = [
-  { id: 'STAND_14_GATE_7', stand: '14', gate: 7, sortOrder: 1, enabled: true, createdAt: 0, updatedAt: 0 },
-  { id: 'STAND_16_GATE_6', stand: '16', gate: 6, sortOrder: 2, enabled: true, createdAt: 0, updatedAt: 0 },
-  { id: 'STAND_18_GATE_5', stand: '18', gate: 5, sortOrder: 3, enabled: true, createdAt: 0, updatedAt: 0 },
-  { id: 'STAND_20_GATE_4', stand: '20', gate: 4, sortOrder: 4, enabled: true, createdAt: 0, updatedAt: 0 },
+  { id: 'STAND_12_GATE_10', stand: '12', gate: 10, sortOrder: 1, enabled: true, createdAt: 0, updatedAt: 0 },
+  { id: 'STAND_14_GATE_9', stand: '14', gate: 9, sortOrder: 2, enabled: true, createdAt: 0, updatedAt: 0 },
+  { id: 'STAND_15_GATE_8', stand: '15', gate: 8, sortOrder: 3, enabled: true, createdAt: 0, updatedAt: 0 },
+  { id: 'STAND_16_GATE_7', stand: '16', gate: 7, sortOrder: 4, enabled: true, createdAt: 0, updatedAt: 0 },
+  { id: 'STAND_17_GATE_7', stand: '17', gate: 7, sortOrder: 5, enabled: true, createdAt: 0, updatedAt: 0 },
+  { id: 'STAND_18_GATE_6', stand: '18', gate: 6, sortOrder: 6, enabled: true, createdAt: 0, updatedAt: 0 },
+  { id: 'STAND_19_GATE_5', stand: '19', gate: 5, sortOrder: 7, enabled: true, createdAt: 0, updatedAt: 0 },
+  { id: 'STAND_20_GATE_4', stand: '20', gate: 4, sortOrder: 8, enabled: true, createdAt: 0, updatedAt: 0 },
+  { id: 'STAND_20A_GATE_4', stand: '20A', gate: 4, sortOrder: 9, enabled: true, createdAt: 0, updatedAt: 0 },
 ];
 
 function normalizeCode(value: unknown): string {

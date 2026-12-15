@@ -1033,13 +1033,13 @@ async function run() {
     `missing operational settings should hydrate empty operational arrays plus default airline colors and route-country map, got ${JSON.stringify(emptyOperationalSettings)}`
   );
   assert(
-    JSON.stringify(emptyOperationalSettings.gateResources.map((gate) => gate.label)) === JSON.stringify(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']) &&
+    JSON.stringify(emptyOperationalSettings.gateResources.map((gate) => gate.label)) === JSON.stringify(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '16', '17', '18']) &&
       JSON.stringify(emptyOperationalSettings.gateGroups.map((group) => ({ name: group.name, gateIds: group.gateIds }))) === JSON.stringify([
-        { name: 'Gate 1-3', gateIds: ['GATE_1', 'GATE_2', 'GATE_3'] },
-        { name: 'Gate PBB', gateIds: ['GATE_4', 'GATE_5', 'GATE_6', 'GATE_7'] },
-        { name: 'Gate 8-10', gateIds: ['GATE_8', 'GATE_9', 'GATE_10'] },
+        { name: 'Remote Gate 1', gateIds: ['GATE_1', 'GATE_2', 'GATE_3'] },
+        { name: 'PBB', gateIds: ['GATE_4', 'GATE_5', 'GATE_6', 'GATE_7', 'GATE_8', 'GATE_9', 'GATE_10'] },
+        { name: 'Remote Gate 2', gateIds: ['GATE_16', 'GATE_17', 'GATE_18'] },
       ]) &&
-      JSON.stringify(emptyOperationalSettings.standGateMappings.map((mapping) => [mapping.stand, mapping.gate])) === JSON.stringify([['14', 7], ['16', 6], ['18', 5], ['20', 4]]),
+      JSON.stringify(emptyOperationalSettings.standGateMappings.map((mapping) => [mapping.stand, mapping.gate])) === JSON.stringify([['12', 10], ['14', 9], ['15', 8], ['16', 7], ['17', 7], ['18', 6], ['19', 5], ['20', 4], ['20A', 4]]),
     `missing operational settings should hydrate default gate inventory, groups, and stand mappings, got ${JSON.stringify(emptyOperationalSettings)}`
   );
   const gateRecord = {
@@ -1150,9 +1150,11 @@ async function run() {
   );
   const gateWindow = buildDefaultGateWindow(gateRecord);
   assert(
-    gateWindow.start === '2026-05-09T08:00' && gateWindow.end === '2026-05-09T10:30',
-    `gate allocation default window should be STD - 150 minutes to STD, got ${JSON.stringify(gateWindow)}`
+    gateWindow.start === '2026-05-09T09:45' && gateWindow.end === '2026-05-09T10:30',
+    `gate allocation default window should be STD - 45 minutes to STD, got ${JSON.stringify(gateWindow)}`
   );
+  const midnightGateWindow = buildDefaultGateWindow({ ...gateRecord, schedule: '00:15' });
+  assert(midnightGateWindow.start === '2026-05-08T23:30' && midnightGateWindow.end === '2026-05-09T00:15', 'gate window should preserve 45 minutes across midnight');
   const gateView = buildGateAllocationView({
     records: [gateRecord],
     modifications: new Map(),
@@ -1168,7 +1170,7 @@ async function run() {
       gateView.resourceBars[0].flightNumber === 'VN318' &&
       !('requiredCounters' in gateView.resourceBars[0]) &&
       gateView.resourceRows.map((row) => row.label).slice(0, 10).join(',') === '1,2,3,4,5,6,7,8,9,10' &&
-      gateView.resourceSections.some((section) => section.name === 'Gate PBB'),
+      gateView.resourceSections.some((section) => section.name === 'PBB'),
     `gate allocation view should render one bar per departure gate with configured gate groups, got ${JSON.stringify(gateView)}`
   );
   const gateUnallocatedProjection = buildGateRecordProjection({
@@ -1189,7 +1191,7 @@ async function run() {
     `gate allocation optimistic patch should update only changed flight bars/pool without rebuilding resource rows, got ${JSON.stringify(patchedGateView)}`
   );
   assert(formatGateFlightLabel({ airline: 'vn', flightNumber: 'VN318', rawFlightNumber: '318' }) === 'VN318', 'gate bar labels should be carrier plus 3-digit flight number');
-  assert(resolveGateForStand(18, emptyOperationalSettings) === 5, 'stand 18 should map to gate 5 by default');
+  assert(resolveGateForStand(18, emptyOperationalSettings) === 6 && resolveGateForStand('20A', emptyOperationalSettings) === 4, 'numeric and alphanumeric stands should resolve to their configured gates');
   const standMods = buildDailyStandGateModifications({
     row: { arr: { ...gateRecord, id: 'arr-1', type: 'A', gate: null, sourceSide: 'ARR' }, dep: { ...gateRecord, gate: null, stand: null } },
     record: { ...gateRecord, id: 'arr-1', type: 'A', gate: null, sourceSide: 'ARR' },
@@ -1203,7 +1205,7 @@ async function run() {
       standMods[0].legId === 'arr-1' &&
       standMods[0].stand === '16' &&
       standMods[1].legId === 'dep-1' &&
-      standMods[1].gate === 6,
+      standMods[1].gate === 7,
     `editing Daily arrStand should also populate the linked departure gate from mapping, got ${JSON.stringify(standMods)}`
   );
   assert(
@@ -1237,7 +1239,7 @@ async function run() {
   });
   assert(
     gatePdfPagePlan.length === 3 &&
-      gatePdfPagePlan.map((page) => page.sectionName).join('|') === 'Gate 1-3|Gate PBB|Gate 8-10' &&
+      gatePdfPagePlan.map((page) => page.sectionName).join('|') === 'Remote Gate 1|PBB|Remote Gate 2' &&
       gatePdfPagePlan.every((page) => page.pageInGroup === 1 && page.groupPageCount === 1),
     `Gate PDF page plan should keep each gate group intact on one A4 landscape page, got ${JSON.stringify(gatePdfPagePlan)}`
   );
@@ -1256,10 +1258,10 @@ async function run() {
     gatePdfPreview.availableGroups.map((group) => group.id).join('|') === 'GATE_GROUP_1_3|GATE_GROUP_PBB|GATE_GROUP_8_10' &&
       gatePdfPreview.selectedGroupIds.join('|') === 'GATE_GROUP_PBB' &&
       gatePdfPreview.pages.length === 1 &&
-      gatePdfPreview.pages[0].sectionName === 'Gate PBB' &&
+      gatePdfPreview.pages[0].sectionName === 'PBB' &&
       gatePdfRefilteredPreview.view === gatePdfPreview.view &&
       gatePdfRefilteredPreview.pages.length === 1 &&
-      gatePdfRefilteredPreview.pages[0].sectionName === 'Gate 1-3',
+      gatePdfRefilteredPreview.pages[0].sectionName === 'Remote Gate 1',
     `Gate PDF preview should expose selectable gate groups and reuse the grouped export view, got ${JSON.stringify(gatePdfPreview.pages)}`
   );
   assert(

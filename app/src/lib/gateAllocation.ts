@@ -2,7 +2,7 @@ import type { DailyCellField, DailyScheduleRow } from './dailySchedule';
 import { normalizeStandValue } from './operationalResourceValues';
 import type { AirlineColorSetting, FlightModification, FlightRecord, OperationalSettings } from './types';
 
-const DEFAULT_GATE_START_OFFSET_MINUTES = -150;
+const DEFAULT_GATE_START_OFFSET_MINUTES = -45;
 const LOCAL_DATETIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
 const FULL_LABEL_MIN_WIDTH = 100;
 const GATE_COLOR_PALETTE = [

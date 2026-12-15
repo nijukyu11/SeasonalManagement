@@ -556,8 +556,10 @@ function GateAllocationContent() {
       requestIds.current += 1;
     };
   }, []);
-  const operationalStoreMutating = useOperationalScheduleStore((s) => s.mutating || s.importing || Boolean(s.unresolvedAttempt));
+  const operationalStoreBusy = useOperationalScheduleStore((s) => s.mutating || s.importing);
   const unresolvedAttempt = useOperationalScheduleStore((s) => s.unresolvedAttempt);
+  const operationalWriteActive = operationalMutating || operationalStoreBusy;
+  const operationalStoreMutating = operationalStoreBusy || Boolean(unresolvedAttempt);
   const historySeqRef = useRef(0);
   const appliedRangeQueryRef = useRef<string | null>(null);
   useSessionScrollRestoration('gate:gantt-scroll', ganttScrollRef);
@@ -659,7 +661,6 @@ function GateAllocationContent() {
 
   const refreshGateWindow = useCallback(async (options: { revalidate?: boolean } = {}) => {
     if (isOperationalScheduleV1Enabled()) {
-      clearOptimisticGateAllocationView();
       const requestId = ++operationalRequestIdRef.current;
       const startDate = fromDateTime.slice(0, 10);
       const endDate = toDateTime.slice(0, 10);
@@ -702,6 +703,7 @@ function GateAllocationContent() {
         useOperationalScheduleStore.setState({ snapshot: operationalResult.snapshot });
         setFlightRecords(operationalResult.records);
         replaceGateModifications(new Map());
+        clearOptimisticGateAllocationView();
         setLoadProgress(buildLoadProgress('Đã tải lịch phân bổ cửa vận hành', 100, 'Sẵn sàng'));
         setLoadError(null);
         setLoading(false);
@@ -2125,7 +2127,7 @@ function GateAllocationContent() {
   return (
     <div className="flex h-dvh overflow-hidden bg-surface text-on-surface font-sans">
       <div className="flex h-dvh min-w-0 flex-1 flex-col bg-surface">
-        <header className="z-30 flex flex-none items-center justify-between border-b border-slate-200 bg-white/80 px-6 py-3 shadow-sm backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/80">
+        <header className="relative z-30 flex flex-none items-center justify-between border-b border-slate-200 bg-white/80 px-6 py-3 shadow-sm backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/80">
           <div>
             <h1 className="font-h3 text-h3 text-on-surface">Phân bổ cửa</h1>
             <p className="font-body-sm text-body-sm text-on-surface-variant">
@@ -2166,9 +2168,8 @@ function GateAllocationContent() {
               </>
             )}
           </div>
-        </header>
-        {unresolvedAttempt && (
-          <div role="status" className="flex flex-wrap items-center justify-between gap-3 border-b border-warning/30 bg-warning/10 px-6 py-2.5 text-sm text-on-surface">
+        {unresolvedAttempt && !operationalWriteActive && (
+          <div role="status" className="absolute right-4 top-full mt-2 flex w-max max-w-[calc(100%-2rem)] flex-wrap items-center gap-3 rounded-lg border border-warning/30 bg-surface-container px-4 py-2.5 text-sm text-on-surface shadow-lg">
             <div className="flex items-center gap-2">
               <span className="material-symbols-outlined text-[18px] text-warning">warning</span>
               <p className="text-pretty">
@@ -2181,10 +2182,11 @@ function GateAllocationContent() {
               onClick={() => void handleRetryPendingMutation()}
               className="rounded border border-primary bg-primary px-3 py-1.5 font-semibold text-on-primary transition-opacity hover:opacity-90 disabled:opacity-50"
             >
-              {operationalMutating ? 'Đang gửi lại…' : 'Gửi lại yêu cầu'}
+              Gửi lại yêu cầu
             </button>
           </div>
         )}
+        </header>
 
         <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4">
           <section className="flex-none rounded-lg border border-surface-variant bg-surface-container-lowest shadow-sm">
@@ -2289,6 +2291,14 @@ function GateAllocationContent() {
                 <div className="flex items-center gap-2 text-xs font-semibold text-on-surface">
                   <PbbIcon className="h-[18px] w-[18px]" />
                   Gantt phân bổ cửa
+                  <span role="status" className="flex size-3 shrink-0 items-center">
+                    {operationalWriteActive && (
+                      <>
+                        <span aria-hidden="true" className="size-full rounded-full border-2 border-primary/25 border-t-primary motion-safe:animate-spin" />
+                        <span className="sr-only">Đang lưu…</span>
+                      </>
+                    )}
+                  </span>
                 </div>
                 <div className="flex items-center gap-1">
                   <button
