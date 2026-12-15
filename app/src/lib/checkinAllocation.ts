@@ -1178,8 +1178,19 @@ export function moveCheckInAllocation({
       counterWindows[nextKey] = movedCounterWindow;
       proposedWindow = movedCounterWindow;
       proposedCounters = [nextCounter];
+      counterWindowPatch = { checkInCounterWindows: compactCounterWindowMap(counterWindows, counters) };
+    } else {
+      // Read the original keys even when source and destination counters overlap.
+      const moved: CheckInCounterWindowMap = {};
+      counters.forEach((next, index) => {
+        const original = counterWindows[counterKey(currentCounters[index])];
+        moved[counterKey(next)] = {
+          start: addMinutes(original.start, snappedDelta),
+          end: addMinutes(original.end, snappedDelta),
+        };
+      });
+      counterWindowPatch = { checkInCounterWindows: moved };
     }
-    counterWindowPatch = { checkInCounterWindows: compactCounterWindowMap(counterWindows, counters) };
   }
   validateCountersInRoster(counters, roster);
   const resourceContext = buildResourceContext({ settings, resources, assignedCounters: counters });
@@ -1191,7 +1202,13 @@ export function moveCheckInAllocation({
     proposedCounters,
     proposedWindow,
   });
-  validateResourceLocks({ counters: proposedCounters, window: proposedWindow, resources: resourceContext.resources });
+  if (currentMode === 'broken' && counter == null && counterWindowPatch.checkInCounterWindows) {
+    for (const next of counters) {
+      validateResourceLocks({ counters: [next], window: counterWindowPatch.checkInCounterWindows[counterKey(next)], resources: resourceContext.resources });
+    }
+  } else {
+    validateResourceLocks({ counters: proposedCounters, window: proposedWindow, resources: resourceContext.resources });
+  }
   // A grouped block moved across a segment boundary is no longer physically contiguous.
   const modePatch = currentMode === 'grouped'
     ? allocationModePatch(counters, roster, resourceContext.resources, window)

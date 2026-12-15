@@ -367,6 +367,7 @@ function TimelineHeader({
 
 interface DragPointerVisualState {
   pointerId: number;
+  selection?: { ids: string[]; rowOffsets: Set<number> };
   activated: boolean;
   startClientX: number;
   startClientY: number;
@@ -447,6 +448,7 @@ interface CheckInResourceBarButtonProps {
   bar: CheckInResourceBar;
   color: CheckInColorToken;
   highlighted: boolean;
+  selected: boolean;
   left: number;
   width: number;
   groupedSpan: number;
@@ -464,7 +466,7 @@ interface CheckInResourceBarButtonProps {
   onPointerCancel: () => void;
   onHoverStart: (groupId: string) => void;
   onHoverEnd: (groupId: string) => void;
-  onSelect: (groupId: string) => void;
+  onSelect: (groupId: string, toggle: boolean) => void;
   onOpenContextMenu: (bar: CheckInResourceBar, x: number, y: number) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>, bar: CheckInResourceBar) => void;
   onResizeStart: (edge: ResizeState['edge'], bar: CheckInResourceBar, clientX: number) => void;
@@ -483,6 +485,7 @@ function areCheckInResourceBarButtonPropsEqual(
 ): boolean {
   return previous.bar === next.bar &&
     previous.highlighted === next.highlighted &&
+    previous.selected === next.selected &&
     previous.left === next.left &&
     previous.width === next.width &&
     previous.groupedSpan === next.groupedSpan &&
@@ -506,6 +509,7 @@ const CheckInResourceBarButton = memo(function CheckInResourceBarButton({
   bar,
   color,
   highlighted,
+  selected,
   left,
   width,
   groupedSpan,
@@ -535,6 +539,8 @@ const CheckInResourceBarButton = memo(function CheckInResourceBarButton({
   return (
     <div
       role="button"
+      data-checkin-group={bar.groupId}
+      aria-pressed={selected}
       tabIndex={0}
       aria-label={`${bar.flightNumber} on counter ${displayCheckInCounter(bar.counter)}, ${formatLocalDateTimeLabel(bar.start)} to ${formatLocalDateTimeLabel(bar.end)}${lockConflict ? `, LockConflict ${lockConflict.lock.name}` : ''}`}
       onPointerDown={(event) => onPointerDown(event, bar, groupStartIndex, groupedSpan)}
@@ -545,7 +551,7 @@ const CheckInResourceBarButton = memo(function CheckInResourceBarButton({
       onMouseLeave={() => onHoverEnd(bar.groupId)}
       onClick={(event) => {
         event.stopPropagation();
-        onSelect(bar.groupId);
+        onSelect(bar.groupId, event.ctrlKey || event.metaKey);
       }}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -973,7 +979,9 @@ function CheckInAllocationContent() {
   );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null);
-  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(() => new Set());
+  const marqueeRef = useRef<{ pointerId: number; x: number; y: number; active: boolean } | null>(null);
+  const selectionBoxRef = useRef<HTMLDivElement>(null);
   const [draggedGroupId, setDraggedGroupId] = useState<string | null>(null);
   const [pointerDragState, setPointerDragState] = useState<DragState | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -1159,7 +1167,6 @@ function CheckInAllocationContent() {
 
   const refreshCheckInWindow = useCallback(async (options: { revalidate?: boolean } = {}) => {
     if (isOperationalScheduleV1Enabled()) {
-      clearOptimisticAllocationView();
       const requestId = ++operationalRequestIdRef.current;
       const startDate = fromDateTime.slice(0, 10);
       const endDate = toDateTime.slice(0, 10);
@@ -1202,6 +1209,7 @@ function CheckInAllocationContent() {
         useOperationalScheduleStore.setState({ snapshot: operationalResult.snapshot });
         setFlightRecords(operationalResult.records);
         replaceCheckInModifications(new Map());
+        clearOptimisticAllocationView();
         setLoadProgress(buildLoadProgress('Đã tải lịch phân bổ quầy vận hành', 100, 'Sẵn sàng'));
         setLoadError(null);
         setLoading(false);
@@ -1833,7 +1841,10 @@ function CheckInAllocationContent() {
     return metadata;
   }, [displayAllocationView]);
 
-  const highlightedGroupId = hoveredGroupId ?? selectedGroupId ?? draggedGroupId;
+  const highlightedGroupId = hoveredGroupId ?? draggedGroupId;
+  const visibleSelection = useMemo(() => new Set(
+    Array.from(selectedGroupIds).filter((id) => groupedBarMetadataByRecordId.has(id))
+  ), [groupedBarMetadataByRecordId, selectedGroupIds]);
 
   const getEffectiveRecord = useCallback((recordId: string): FlightRecord | null => {
     const baseRecord = recordById.get(recordId);
@@ -2311,6 +2322,9 @@ function CheckInAllocationContent() {
         })
         .filter((p): p is NonNullable<typeof p> => p !== null);
 
+      if (mods.length > 1 && patches.length !== mods.length) {
+        throw new Error('Có chuyến bay không còn trong phạm vi hiển thị. Không thể cập nhật cả nhóm.');
+      }
       if (patches.length === 0) {
         if (options.trackUndo === false) {
           throw new Error('Không thể hoàn tác: chuyến bay mục tiêu không nằm trong phạm vi hiển thị hiện tại.');
@@ -2767,28 +2781,35 @@ function CheckInAllocationContent() {
   ) => {
     const view = displayAllocationView;
     if (!view || !settings) return;
-    const record = getEffectiveRecord(drag.recordId);
-    if (!record) return;
+    const ids = drag.selection?.ids ?? [drag.recordId];
     const rowDelta = targetRowIndex - drag.counterIndex;
     try {
-      const mod = moveCheckInAllocation({
-        record,
-        roster: view.roster,
-        resources: view.resourceRows,
-        settings,
-        counter: drag.mode === 'broken' ? drag.counter : undefined,
-        rowDelta,
-        minuteDelta: 0,
-        records: flightRecords,
-        modifications: latestCheckInModificationsRef.current,
+      const warnings = new Set<string>();
+      const mods = ids.map((id) => {
+        const record = getEffectiveRecord(id);
+        if (!record || !groupedBarMetadataByRecordId.has(id)) throw new Error('Phân bổ đã thay đổi. Vui lòng chọn lại.');
+        const mod = moveCheckInAllocation({
+          record,
+          roster: view.roster,
+          resources: view.resourceRows,
+          settings,
+          counter: !drag.selection && drag.mode === 'broken' ? drag.counter : undefined,
+          rowDelta,
+          minuteDelta: 0,
+          records: flightRecords,
+          modifications: latestCheckInModificationsRef.current,
+        });
+        const warning = describeCounterTypeWarnings(mod, view.resourceRows);
+        if (warning) warnings.add(warning);
+        return mod;
       });
-      await commitOneModification(mod, `Đã di chuyển phân bổ quầy của ${formatCheckInFlightLabel(record)}`);
-      const typeWarning = describeCounterTypeWarnings(mod, view.resourceRows);
-      if (typeWarning) void showAlert({ title: 'Lưu ý loại quầy', message: typeWarning, tone: 'warning' });
+      const label = drag.selection ? ids.length + ' chuyến' : drag.flightNumber;
+      await commitCheckInModificationBatch(mods, 'Đã di chuyển phân bổ quầy của ' + label);
+      if (warnings.size) void showAlert({ title: 'Lưu ý loại quầy', message: Array.from(warnings).join('\n'), tone: 'warning' });
     } catch (err) {
       void showAlert({ title: 'Di chuyển thất bại', message: formatUiError(err), tone: 'error' });
     }
-  }, [commitOneModification, displayAllocationView, flightRecords, getEffectiveRecord, settings, showAlert]);
+  }, [commitCheckInModificationBatch, displayAllocationView, flightRecords, getEffectiveRecord, groupedBarMetadataByRecordId, settings, showAlert]);
 
   const handleResizeCommit = useCallback(async (state: ResizeState, endClientX: number) => {
     const view = displayAllocationView;
@@ -2867,13 +2888,16 @@ function CheckInAllocationContent() {
 
   useEffect(() => {
     if (!isRouteActive) return undefined;
-    if (!contextMenu) return undefined;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setContextMenu(null);
+      if (event.key !== 'Escape') return;
+      setContextMenu(null);
+      marqueeRef.current = null;
+      if (selectionBoxRef.current) selectionBoxRef.current.hidden = true;
+      setSelectedGroupIds(new Set());
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [contextMenu, isRouteActive]);
+  }, [isRouteActive]);
 
   useEffect(() => {
     if (!isRouteActive) return undefined;
@@ -2909,6 +2933,17 @@ function CheckInAllocationContent() {
 
   const commitCheckInPoolDrop = useCallback((drag: Extract<DragState, { kind: 'allocated' }>) => {
     if (isWriteInProgress) return;
+    if (drag.selection) {
+      const mods: FlightModification[] = [];
+      for (const id of drag.selection.ids) {
+        const item = getEffectiveRecord(id);
+        if (!item || !groupedBarMetadataByRecordId.has(id)) return;
+        mods.push(unallocateCheckInRecord(item));
+      }
+      void commitCheckInModificationBatch(mods, 'Đã hủy phân bổ ' + mods.length + ' chuyến')
+        .catch((err) => void showAlert({ title: 'Hủy phân bổ thất bại', message: formatUiError(err), tone: 'error' }));
+      return;
+    }
     const record = getEffectiveRecord(drag.recordId);
     if (!record) return;
     const currentCounters = normalizeCheckInCounterList(record.counter);
@@ -2935,7 +2970,7 @@ function CheckInAllocationContent() {
     ).catch((err) => {
       void showAlert({ title: 'Hủy phân bổ thất bại', message: formatUiError(err), tone: 'error' });
     });
-  }, [commitOneModification, displayAllocationView, getEffectiveRecord, isWriteInProgress, settings, showAlert]);
+  }, [commitCheckInModificationBatch, commitOneModification, displayAllocationView, getEffectiveRecord, groupedBarMetadataByRecordId, isWriteInProgress, settings, showAlert]);
 
   const resolveCheckInPointerDrop = useCallback((clientX: number, clientY: number) => {
     const target = document.elementFromPoint(clientX, clientY);
@@ -2943,6 +2978,7 @@ function CheckInAllocationContent() {
     if (!target || !drag || !displayAllocationView) return { kind: 'none' as const };
     if (target.closest('[data-checkin-pool-drop="true"]')) return { kind: 'pool' as const };
     const rowTarget = target.closest('[data-checkin-drop-index]');
+    if (!rowTarget) return { kind: 'none' as const };
     const hoveredRowIndex = Number(rowTarget?.getAttribute('data-checkin-drop-index') ?? '');
     if (!Number.isInteger(hoveredRowIndex)) return { kind: 'none' as const };
     const dropTarget = resolveDropTargetRow(drag, hoveredRowIndex, displayAllocationView);
@@ -3028,12 +3064,22 @@ function CheckInAllocationContent() {
       return;
     }
     if (!isRouteActive || isWriteInProgress || event.button !== 0) return;
+    suppressNextPointerClickRef.current = false;
+    let selection: DragState['selection'];
+    if (visibleSelection.size > 1 && visibleSelection.has(bar.groupId)) {
+      const rowOffsets = new Set<number>();
+      for (const item of displayAllocationView?.resourceBars ?? []) {
+        if (visibleSelection.has(item.groupId)) rowOffsets.add(item.counterIndex - bar.counterIndex);
+      }
+      selection = { ids: Array.from(visibleSelection), rowOffsets };
+    }
     event.currentTarget.setPointerCapture(event.pointerId);
     const rect = event.currentTarget.getBoundingClientRect();
     const record = recordById.get(bar.recordId);
     const color = getCheckInColorToken(record ?? { airline: bar.flightNumber.slice(0, 2), flightNumber: bar.flightNumber, rawFlightNumber: bar.flightNumber }, settings);
     dragStateRef.current = {
       kind: 'allocated',
+      selection,
       recordId: bar.recordId,
       counter: bar.counter,
       counterIndex: bar.counterIndex,
@@ -3055,7 +3101,7 @@ function CheckInAllocationContent() {
       backgroundColor: color.backgroundColor,
       textColor: color.textColor,
     };
-  }, [isRouteActive, isWriteInProgress, recordById, resizeState, settings]);
+  }, [displayAllocationView, isRouteActive, isWriteInProgress, recordById, resizeState, settings, visibleSelection]);
 
   const handleCheckInPointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     const current = dragStateRef.current;
@@ -3064,8 +3110,11 @@ function CheckInAllocationContent() {
     if (!current.activated && distance < 4) return;
     event.preventDefault();
     if (!current.activated && season) {
-      ganttInteractionArbiter.begin({ seasonId: season.id, targetType: 'modification', targetId: current.recordId });
+      for (const targetId of current.selection?.ids ?? [current.recordId]) {
+        ganttInteractionArbiter.begin({ seasonId: season.id, targetType: 'modification', targetId });
+      }
     }
+    if (!current.activated && !current.selection) setSelectedGroupIds(new Set([current.recordId]));
     const next: DragState = {
       ...current,
       activated: true,
@@ -3095,6 +3144,7 @@ function CheckInAllocationContent() {
     const target = resolveCheckInPointerDrop(event.clientX, event.clientY);
     const recordId = drag.recordId;
     releaseCheckInInteraction(recordId);
+    for (const id of drag.selection?.ids ?? []) if (id !== recordId) releaseCheckInInteraction(id);
     clearCheckInPointerDrag();
     if (isWriteInProgress) return;
     if (target.kind === 'row') {
@@ -3110,6 +3160,7 @@ function CheckInAllocationContent() {
     if (drag?.activated) {
       suppressNextPointerClickRef.current = true;
       releaseCheckInInteraction(drag.recordId);
+      for (const id of drag.selection?.ids ?? []) if (id !== drag.recordId) releaseCheckInInteraction(id);
     }
     clearCheckInPointerDrag();
   }, [clearCheckInPointerDrag, releaseCheckInInteraction]);
@@ -3277,14 +3328,14 @@ function CheckInAllocationContent() {
   }, [contextMenu, handleAddCounter, handleBreakShape, handleRemoveCounter, handleReshapeShape, handleUnallocate, openOverrideTimes]);
 
   const openBarContextMenu = useCallback((bar: CheckInResourceBar, x: number, y: number) => {
-    setSelectedGroupId(bar.groupId);
+    setSelectedGroupIds(new Set([bar.groupId]));
     setContextMenu({ x, y, bar });
   }, []);
 
   const handleBarKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>, bar: CheckInResourceBar) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      setSelectedGroupId(bar.groupId);
+      setSelectedGroupIds(new Set([bar.groupId]));
       return;
     }
     if ((event.shiftKey && event.key === 'F10') || event.key === 'ContextMenu') {
@@ -3302,13 +3353,48 @@ function CheckInAllocationContent() {
     setHoveredGroupId((current) => current === groupId ? null : current);
   }, []);
 
-  const handleResourceBarSelect = useCallback((groupId: string) => {
+  const handleResourceBarSelect = useCallback((groupId: string, toggle: boolean) => {
     if (suppressNextPointerClickRef.current) {
       suppressNextPointerClickRef.current = false;
       return;
     }
-    setSelectedGroupId(groupId);
-  }, []);
+    const next = new Set(toggle ? visibleSelection : []);
+    if (!next.delete(groupId)) next.add(groupId);
+    setSelectedGroupIds(next);
+    setContextMenu(null);
+  }, [visibleSelection]);
+
+  const updateMarquee = (event: ReactPointerEvent<HTMLDivElement>, finish: boolean) => {
+    const start = marqueeRef.current;
+    const box = selectionBoxRef.current;
+    if (!start || start.pointerId !== event.pointerId || !box) return;
+    const grid = event.currentTarget.getBoundingClientRect();
+    const x = grid.left + start.x;
+    const y = grid.top + start.y;
+    const width = Math.abs(event.clientX - x);
+    const height = Math.abs(event.clientY - y);
+    const left = Math.min(x, event.clientX);
+    const top = Math.min(y, event.clientY);
+    if (Math.hypot(width, height) >= 4) start.active = true;
+    if (!finish) {
+      if (!start.active) return;
+      box.hidden = false;
+      Object.assign(box.style, { left: (left - grid.left) + 'px', top: (top - grid.top) + 'px', width: width + 'px', height: height + 'px' });
+      return;
+    }
+    marqueeRef.current = null;
+    box.hidden = true;
+    const ids = new Set(event.ctrlKey || event.metaKey ? visibleSelection : []);
+    if (start.active) {
+      for (const element of event.currentTarget.querySelectorAll<HTMLElement>('[data-checkin-group]')) {
+        const rect = element.getBoundingClientRect();
+        if (rect.right >= left && rect.left <= left + width && rect.bottom >= top && rect.top <= top + height) {
+          ids.add(element.dataset.checkinGroup!);
+        }
+      }
+    }
+    setSelectedGroupIds(ids);
+  };
 
   const renderUnallocatedBar = (item: CheckInPackedItem) => {
     const label = `${formatCheckInFlightLabel(item.record)} (${item.requiredCounters})`;
@@ -3357,7 +3443,7 @@ function CheckInAllocationContent() {
   };
 
   const renderResourceBar = useCallback((bar: CheckInResourceBar) => {
-    const highlighted = highlightedGroupId === bar.groupId;
+    const highlighted = highlightedGroupId === bar.groupId || visibleSelection.has(bar.groupId);
     const left = (bar.leftPercent / 100) * timeline.width;
     const width = Math.max(MIN_BAR_WIDTH, (bar.widthPercent / 100) * timeline.width);
     const record = recordById.get(bar.recordId);
@@ -3371,6 +3457,7 @@ function CheckInAllocationContent() {
         bar={bar}
         color={color}
         highlighted={highlighted}
+        selected={visibleSelection.has(bar.groupId)}
         left={left}
         width={width}
         groupedSpan={groupedSpan}
@@ -3400,6 +3487,7 @@ function CheckInAllocationContent() {
     handleResourceBarHoverStart,
     handleResourceBarSelect,
     highlightedGroupId,
+    visibleSelection,
     openBarContextMenu,
     recordById,
     resizeState,
@@ -3712,9 +3800,9 @@ function CheckInAllocationContent() {
             ) : (
               <div
                 ref={ganttScrollRef}
-                className="h-full overflow-auto"
+                className="h-full overflow-auto select-none"
                 onClick={() => {
-                  setSelectedGroupId(null);
+                  setSelectedGroupIds(new Set());
                   setContextMenu(null);
                 }}
               >
@@ -3812,7 +3900,32 @@ function CheckInAllocationContent() {
                     )}
                   </div>
 
-                  <div>
+                  <div
+                    className="relative"
+                    onPointerDown={(event) => {
+                      if (event.button !== 0 || event.pointerType === 'touch' || dragStateRef.current || resizeState) return;
+                      const target = event.target as Element;
+                      if (!target.closest('[data-checkin-drop-index]') || target.closest('[data-checkin-group]')) return;
+                      setContextMenu(null);
+                      const grid = event.currentTarget.getBoundingClientRect();
+                      marqueeRef.current = {
+                        pointerId: event.pointerId, active: false,
+                        x: event.clientX - grid.left, y: event.clientY - grid.top,
+                      };
+                      event.currentTarget.setPointerCapture(event.pointerId);
+                    }}
+                    onPointerMove={(event) => updateMarquee(event, false)}
+                    onPointerUp={(event) => updateMarquee(event, true)}
+                    onClick={(event) => {
+                      if (event.target === event.currentTarget) event.stopPropagation();
+                    }}
+                    onLostPointerCapture={(event) => {
+                      if (marqueeRef.current?.pointerId !== event.pointerId) return;
+                      marqueeRef.current = null;
+                      if (selectionBoxRef.current) selectionBoxRef.current.hidden = true;
+                    }}
+                  >
+                    <div ref={selectionBoxRef} hidden className="pointer-events-none absolute z-40 border border-primary bg-primary/15" />
                     <div className="flex h-9 items-center border-b border-surface-variant bg-surface-container-low">
                       <div
                         className="sticky left-0 z-30 flex h-full shrink-0 items-center gap-2 border-r border-surface-variant bg-surface-container-low px-3 text-xs font-semibold text-on-surface"
@@ -3823,6 +3936,7 @@ function CheckInAllocationContent() {
                       </div>
                       <div className="flex h-full shrink-0 items-center gap-3 px-3 text-xs font-data-tabular text-on-surface-variant" style={{ width: timeline.width }}>
                         <span>{displayAllocationView.resourceRows.length} quầy</span>
+                        {visibleSelection.size > 0 && <span className="font-semibold text-primary">Đã chọn {visibleSelection.size} cụm</span>}
                         {(['sbd', 'no_belt'] as const).filter((type) => displayAllocationView.resourceRows.some((row) => row.counterType === type)).map((type) => (
                           <span key={type} className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${CHECKIN_COUNTER_TYPE_STYLES[type].badgeClass}`}>
                             {CHECKIN_COUNTER_TYPE_STYLES[type].legend}
@@ -3856,9 +3970,11 @@ function CheckInAllocationContent() {
                             const bars = resourceBarsByRow.get(rowIndex) ?? [];
                             const laneCount = rowLaneCounts.get(rowIndex) ?? 1;
                             const rowHeight = Math.max(RESOURCE_ROW_HEIGHT, 12 + laneCount * (BAR_HEIGHT + 4));
-                            const isDropTarget = activeDropRowIndex != null &&
-                              rowIndex >= activeDropRowIndex &&
-                              rowIndex < activeDropRowIndex + activeDropSpan;
+                            const isDropTarget = activeDropRowIndex != null && (
+                              pointerDragState?.kind === 'allocated' && pointerDragState.selection
+                                ? pointerDragState.selection.rowOffsets.has(rowIndex - activeDropRowIndex - pointerDragState.dragRowOffset)
+                                : rowIndex >= activeDropRowIndex && rowIndex < activeDropRowIndex + activeDropSpan
+                            );
                             const { rowStripeClass, labelStripeClass } = getResourceRowStripeClass(rowIndex, isDropTarget, resource.counterType);
                             const hasActiveLocks = resource.activeLocks.length > 0;
                             const activeLockNames = resource.activeLocks.map((activeLock) => activeLock.lock.name).join(', ');
@@ -3966,7 +4082,7 @@ function CheckInAllocationContent() {
                   color: pointerDragState.textColor,
                 }}
               >
-                <span className="truncate">{pointerDragState.flightNumber}</span>
+                <span className="truncate">{pointerDragState.selection ? pointerDragState.selection.ids.length + ' cụm' : pointerDragState.flightNumber}</span>
               </div>
             )}
 
