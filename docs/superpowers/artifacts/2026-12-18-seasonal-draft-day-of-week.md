@@ -22,6 +22,15 @@ Xuất Excel từ Planning báo:
 3. `seasonal_published_flight_to_draft_json_v1`: chuẩn hóa `day_of_week` đọc từ snapshot bằng `% 7` (7 → 0). Nhờ đó export/khôi phục phiên bản lịch sử không còn lỗi và không cần sửa snapshot immutable.
 4. `seasonal_planning_diff_v1`: loại `dayOfWeek` khỏi so sánh semantic để việc sửa draft từ 7 → 0 không tạo diff "modified" ảo so với snapshot cũ đã công bố.
 
+### Ghi chú idempotence (không dùng marker guard)
+
+Migration không bọc replacement trong `DO` block có marker `return` như một số migration rewrite động khác. Việc này được chấp nhận vì:
+
+- Ba statement đều là `CREATE OR REPLACE FUNCTION` với cùng định nghĩa byte-exact; chạy lại không đổi `pg_get_functiondef(...)` digest.
+- `INSERT ... ON CONFLICT (draft_id) DO NOTHING` giữ nguyên snapshot sửa đổi; `UPDATE` lọc đúng điều kiện lệch nên lần chạy lại sau sửa là `0 rows`, khi đó assertion cuối vẫn pass.
+- Đã kiểm chứng chạy lại migration trong PGlite: digest sau không đổi, số dòng backup không đổi, dữ liệu không đổi; rollback/re-apply cũng khôi phục và tái lập đúng digest.
+- Migration đã được áp lên production với bytes khớp receipt/pre-state và post-digest; không sửa bytes migration sau khi áp để giữ nguyên audit trail.
+
 Digest `md5(pg_get_functiondef(...))`:
 
 | Function | Trước | Sau |
