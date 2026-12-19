@@ -137,6 +137,16 @@ try {
       for (const args of calls) assert.deepEqual(args, { requestId, expectedRevision: originalRevision, changes });
       assert.equal(adapter.getPendingOperationalMutation(), null);
       assert.equal(adapter.useOperationalScheduleStore.getState().mutating, false);
+      // A new request at that same old revision has no receipt. It must terminate, not replay.
+      adapter.setPendingOperationalMutation({
+        kind: 'apply_resource', requestId: '20000000-0000-4000-8000-000000000904',
+        expectedRevision: originalRevision, serializedPayload: JSON.stringify(changes),
+      });
+      await assert.rejects(adapter.useOperationalScheduleStore.getState().retryPendingMutation(), { code: 'PT409' });
+      assert.equal(calls.length, 4);
+      assert.equal(adapter.getPendingOperationalMutation(), null);
+      assert.equal(adapter.useOperationalScheduleStore.getState().unresolvedAttempt, null);
+      assert.equal(adapter.useOperationalScheduleStore.getState().mutating, false);
       await ctx.asAdmin();
       assert.equal(Number((await ctx.db.query(`select revision from public.operational_workspace_revision where singleton`)).rows[0].revision), Number(committedRevision));
       assert.equal((await ctx.db.query(`select gate from public.operational_flight_legs where leg_id=$1`, [legId])).rows[0].gate, 7);
