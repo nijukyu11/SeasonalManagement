@@ -236,7 +236,7 @@ try {
   assert.notEqual(p2.entries[0].group_key, p1.entries[0].group_key, 'Second page returns distinct group');
 
   // --------------------------------------------------------------------------
-  // Check 7: STABLE Epoch and Revision fencing (rejects 40001 on conflict)
+  // Check 7: STABLE Epoch and Revision fencing (rejects PT409 on conflict)
   // --------------------------------------------------------------------------
   // Valid fence matching current draft succeeds
   const validFence = await rpc('get_seasonal_draft_changes_page_v1', '$1,$2::uuid,$3,null,50,$4,null,null,null,$5,null,$6,$7::bigint', [
@@ -244,15 +244,15 @@ try {
   ]);
   assert.equal(validFence.summary.totalChanges, 6, 'Valid fence returns changes cleanly');
 
-  // Mismatched revision rejected with 40001 snapshot_changed
+  // Mismatched revision rejected with PT409 snapshot_changed
   await rejected(() => rpc('get_seasonal_draft_changes_page_v1', '$1,$2::uuid,$3,null,50,$4,null,null,null,$5,null,null,$6::bigint', [
     season, v1Id, 'groups', 'all', 'all', 999999
-  ]), '40001');
+  ]), 'PT409');
 
-  // Mismatched epoch rejected with 40001 snapshot_changed
+  // Mismatched epoch rejected with PT409 snapshot_changed
   await rejected(() => rpc('get_seasonal_draft_changes_page_v1', '$1,$2::uuid,$3,null,50,$4,null,null,null,$5,null,$6,null', [
     season, v1Id, 'groups', 'all', 'all', randomUUID()
-  ]), '40001');
+  ]), 'PT409');
 
   // --------------------------------------------------------------------------
   // Check 8: Parity with get_seasonal_version_changes_page_v1

@@ -89,9 +89,9 @@ try {
   assert.equal(draftStatus.previewHash, expiredDraft.previewHash);
   const expiredPage = await rpc('get_seasonal_draft_import_preview_v1', '$1::uuid', [expiredDraft.batchId]);
   assert.equal(expiredPage.stale, true);
-  await rejects(() => rpc('commit_seasonal_draft_import_v1', '$1::uuid,$2', [expiredDraft.batchId, expiredDraft.previewHash]), '40001');
+  await rejects(() => rpc('commit_seasonal_draft_import_v1', '$1::uuid,$2', [expiredDraft.batchId, expiredDraft.previewHash]), 'PT409');
   await rejects(() => rpc('commit_seasonal_publish_v1', '$1,$2::uuid,$3,$4,$5::boolean',
-    [season, expiredPublish.previewId, expiredPublish.previewHash, '', true]), '40001');
+    [season, expiredPublish.previewId, expiredPublish.previewHash, '', true]), 'PT409');
   const dailyReplay = await rpc('commit_daily_schedule_import_v2', '$1::uuid,$2', [committedDaily.batchId, committedDaily.previewHash]);
   assert.deepEqual(dailyReplay.result, dailyReceipt.result);
   assert.equal(dailyReplay.previewHash, dailyReceipt.previewHash);

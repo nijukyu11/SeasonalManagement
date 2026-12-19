@@ -9,7 +9,7 @@
 //   - Reciprocal pairs & overnight pair integrity
 //   - Operations isolation (no writes to operations prior to explicit publish)
 //   - Stale detection & idempotent stage/commit receipt replay
-//   - Invalidation and rejection of legacy staged merge batch commits (40001)
+//   - Invalidation and rejection of legacy staged merge batch commits (PT409)
 //   - Publish + Restore roundtrip preservation
 //   - Rollback cleanliness & reapply
 // ============================================================================
@@ -350,8 +350,8 @@ try {
     }])
   ]);
 
-  // Attempt to commit stale staged batch fails with 40001
-  await rejected(() => rpc('commit_seasonal_draft_import_v1', '$1::uuid, $2', [stagedStale.batchId, stagedStale.previewHash]), '40001');
+  // Attempt to commit stale staged batch fails with PT409
+  await rejected(() => rpc('commit_seasonal_draft_import_v1', '$1::uuid, $2', [stagedStale.batchId, stagedStale.previewHash]), 'PT409');
 
   // --------------------------------------------------------------------------
   // 10. Rejection of legacy staged merge AND old-replace preview commits
@@ -406,8 +406,8 @@ try {
 
   await asSeasonalWriter();
   // Both legacy merge AND legacy replace lacking fullFileImport are rejected
-  await rejected(() => rpc('commit_seasonal_draft_import_v1', '$1::uuid, $2', [legacyBatchId, 'legacy-hash']), '40001');
-  await rejected(() => rpc('commit_seasonal_draft_import_v1', '$1::uuid, $2', [legacyReplaceBatchId, 'legacy-rep-hash']), '40001');
+  await rejected(() => rpc('commit_seasonal_draft_import_v1', '$1::uuid, $2', [legacyBatchId, 'legacy-hash']), 'PT409');
+  await rejected(() => rpc('commit_seasonal_draft_import_v1', '$1::uuid, $2', [legacyReplaceBatchId, 'legacy-rep-hash']), 'PT409');
   // --------------------------------------------------------------------------
   // 11. Publish + Restore roundtrip remains fully valid
   // --------------------------------------------------------------------------

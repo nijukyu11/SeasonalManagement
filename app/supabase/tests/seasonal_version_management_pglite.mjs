@@ -276,7 +276,7 @@ try {
       BigInt(curRev) + 999n,
       curEpoch,
     ]),
-    '40001'
+    'PT409'
   );
 
   // Cross-season restore rejection: provide otherSeason's real revision & epoch so only cross-season is violated

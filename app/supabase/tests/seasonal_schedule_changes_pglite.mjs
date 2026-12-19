@@ -27,7 +27,7 @@ try {
   assert.equal(card.count, 10);
   assert.equal(card.impact, 20);
   assert.equal(card.lines[0].periods.length, 1);
-  await assert.rejects(call(schedule, [null, seasonId, null, -1]), { code: '40001' });
+  await assert.rejects(call(schedule, [null, seasonId, null, -1]), { code: 'PT409' });
   const publish = async () => {
     const p = await call('preview_seasonal_publish_v1($1,$2::uuid)', [seasonId,randomUUID()]);
     assert.equal(p.status,'ready',JSON.stringify(p));
@@ -35,7 +35,7 @@ try {
   };
   const v1 = await publish();
   assert.deepEqual((await call(schedule,[null,seasonId,null,null])).schedule, []);
-  await assert.rejects(call(schedule,[null,seasonId,v1,-1]),{code:'40001'});
+  await assert.rejects(call(schedule,[null,seasonId,v1,-1]),{code:'PT409'});
   const initial = await call(schedule, [v1,null,null,null]);
   assert.deepEqual(initial.schedule,draft.schedule);
   const win = await call('get_seasonal_draft_window_v1($1)',[seasonId]);
@@ -79,6 +79,7 @@ try {
   const digest = async () => (await db.query(`select md5(pg_get_functiondef(
     'public.get_seasonal_schedule_changes_v1(uuid,text,uuid,text,bigint)'::regprocedure)) as hash`)).rows[0].hash;
   const active = '../migrations/20261213140000_seasonal_schedule_changed_draft';
+  await db.exec(await readFile(new URL('../migrations/20261220110000_seasonal_conflict_http_status.rollback.sql',import.meta.url),'utf8'));
   const activeHash = await digest();
   await db.exec(await readFile(new URL(`${active}.rollback.sql`,import.meta.url),'utf8'));
   assert.equal(await digest(),'293e8cb0905c856fbc43520a11fb2e48');

@@ -76,7 +76,7 @@ try {
   const p = await preview();
   assert.deepEqual(p.preview.adoptionConflicts,[]);
   assert.equal(p.status,'ready'); assert.equal(p.preview.manualAdoptionCount,1); assert.deepEqual(p.preview.nextSeasonSkippedDays,[d2]); assert.equal(p.preview.operationalCounts.write,1);
-  await assert.rejects(()=>publish(p,false),e=>e.code==='40001');
+  await assert.rejects(()=>publish(p,false),e=>e.code==='PT409');
   assert.equal((await publish(p,true)).status,'committed');
   await asAdmin();
   assert.deepEqual(await first('select scheduled_time::text,gate,pax,counter_token,source_type,source_season_id from public.operational_flight_legs where leg_id=$1',[manual]),{scheduled_time:'12:55:00',gate:9,pax:42,counter_token:'C8',source_type:'published_seasonal',source_season_id:season});

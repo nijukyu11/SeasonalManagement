@@ -197,8 +197,8 @@ try {
   assert.equal(prevConflict.preview.requiresOperationalAcknowledgement, true, 'Must require operational acknowledgement');
   assert.equal(prevConflict.preview.operationalImpactCounts.overwrites, 1);
 
-  // Committing without ack must fail with 40001
-  await rejected(() => commit(prevConflict, 'Unacknowledged', false), '40001');
+  // Committing without ack must fail with PT409
+  await rejected(() => commit(prevConflict, 'Unacknowledged', false), 'PT409');
 
   // Committing with ack must succeed
   const receiptAck = await commit(prevConflict, 'Acknowledged override', true);
@@ -240,7 +240,7 @@ try {
   // It should be blocked due to OPERATIONAL_KEY_COLLISION
   assert.equal(prevCollide.status, 'blocked');
   assert.ok(prevCollide.preview.diagnostics.some(d => d.code === 'OPERATIONAL_KEY_COLLISION'));
-  await rejected(() => commit(prevCollide), '40001');
+  await rejected(() => commit(prevCollide), 'PT409');
 
   // 8. Migration Rollback
   console.log('Testing 8: Rollback safety...');
