@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { getSeasonalVersionChangesPageV1 } from '@/lib/remoteStore';
+import { classifySeasonalDraftRejection } from '@/lib/supabaseErrorPolicy';
 import ScheduleChangeCards from './ScheduleChangeCards';
 import {
   formatFlightNumber,
@@ -199,8 +200,12 @@ export default function SeasonalVersionChangesView({
         setCurrentVersionMeta(res.version);
       } catch (err: unknown) {
         if (gen !== fetchGenerationRef.current) return;
-        setError(err instanceof Error ? err.message : String(err));
-        if (reset) {
+        const stale = classifySeasonalDraftRejection(err) === 'stale';
+        setError(stale
+          ? 'Lịch đã thay đổi. Chọn “Thử lại” để tải lại phần so sánh từ đầu.'
+          : formatUiError(err));
+        if (reset || stale) {
+          setSchedule(undefined);
           setEntries([]);
           setHasMore(false);
           nextCursorRef.current = null;
@@ -314,7 +319,9 @@ export default function SeasonalVersionChangesView({
             nextCursor: prev[groupKey]?.nextCursor ?? null,
             loading: false,
             loadingMore: false,
-            error: err instanceof Error ? err.message : String(err),
+            error: classifySeasonalDraftRejection(err) === 'stale'
+              ? 'Lịch đã thay đổi. Hãy mở lại phần so sánh.'
+              : formatUiError(err),
             generation: currentGroupGen,
           },
         }));

@@ -154,6 +154,8 @@ test('recognizes only the stale snapshot RPC errors emitted by Legacy and Planni
 
   assert.equal(isSeasonalExportSnapshotStaleError(legacyRpcError, false), true);
   assert.equal(isSeasonalExportSnapshotStaleError(planningRpcError, true), true);
+  assert.equal(isSeasonalExportSnapshotStaleError({ code: '40001', message: planningRpcError.message }, true), true);
+  assert.equal(isSeasonalExportSnapshotStaleError({ code: '40001', message: 'could not serialize access' }, true), false);
   assert.equal(isSeasonalExportSnapshotStaleError(Object.assign(new Error(legacyRpcError.message), { code: 'P0001' }), false), false);
   assert.equal(isSeasonalExportSnapshotStaleError(Object.assign(new Error('load strict seasonal export snapshot: access denied'), { code: 'PT409' }), false), false);
   assert.equal(isSeasonalExportSnapshotStaleError(legacyRpcError, true), false);

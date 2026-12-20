@@ -18,6 +18,7 @@ import {
 import { useSyncExternalStore } from 'react';
 import { registerOperatorSessionCacheClearer } from './operatorSessionCacheRegistry.ts';
 import { filterUiUndoEntriesForSession, trimUiUndoEntries } from './uiUndoMemory.ts';
+import { classifySeasonalDraftRejection } from './supabaseErrorPolicy.ts';
 
 export interface SeasonalPlanningRouteGuardState {
   status: SeasonalDraftSaveStatus;
@@ -236,6 +237,7 @@ export async function executeSeasonalPlanningDraftSave(
     };
   }
 
+  const deterministicRejection = result.status === 'stale';
   return {
     state: {
       status: result.status,
@@ -243,8 +245,8 @@ export async function executeSeasonalPlanningDraftSave(
       lastSavedAt: null,
       error: result.error,
       errorCode: result.errorCode,
-      pendingRequest: stableInput,
-      hasUnconfirmedChanges: true,
+      pendingRequest: deterministicRejection ? null : stableInput,
+      hasUnconfirmedChanges: !deterministicRejection,
     },
     result,
   };
@@ -370,6 +372,7 @@ export async function loadFullSeasonalDraftRecords(
   let hasMore = true;
   let latestRevision: string | null = null;
   let latestEpoch: string | null = null;
+  let restarts = 0;
 
   while (hasMore) {
     const res = await fetchWindowFn({
@@ -379,7 +382,8 @@ export async function loadFullSeasonalDraftRecords(
       expectedEpoch: latestEpoch,
       expectedRevision: latestRevision,
     });
-    if (res.status === 'snapshot_changed') {
+    if (res.status === 'snapshot_changed' || (latestEpoch !== null && (res.epoch !== latestEpoch || res.revision !== latestRevision))) {
+      if (++restarts > 2) throw new Error('Bản nháp thay đổi liên tục trong khi tải. Hãy tải lại lịch sau khi các thay đổi hoàn tất.');
       records.length = 0;
       afterDraftId = null;
       latestRevision = null;
@@ -394,9 +398,11 @@ export async function loadFullSeasonalDraftRecords(
         records.push(seasonalDraftToFlightRecord(draft));
       }
     }
-    hasMore = Boolean(res.hasMore && res.nextDraftId);
+    hasMore = res.hasMore;
+    if (hasMore && (!res.nextDraftId || res.nextDraftId === afterDraftId)) {
+      throw new Error('Không thể tải đủ bản nháp lịch mùa. Hãy tải lại lịch.');
+    }
     afterDraftId = res.nextDraftId ?? null;
-    if (!afterDraftId) break;
   }
 
   return { records, revision: latestRevision ?? '0', epoch: latestEpoch ?? '' };
@@ -472,7 +478,7 @@ export async function saveSeasonalPlanningDraft(
       changes,
     });
 
-    if (!receipt || typeof receipt.revision === 'undefined') {
+    if (receipt?.status !== 'committed' || receipt.revision == null) {
       throw new Error('Server returned an invalid draft mutation receipt.');
     }
 
@@ -483,17 +489,18 @@ export async function saveSeasonalPlanningDraft(
       error: null,
     };
   } catch (err: unknown) {
-    const errObj = err as { code?: string; message?: string; details?: string };
-    const code = errObj.code;
-    const msg = errObj.message || String(err);
-
-    if (code === '40001' || msg.includes('stale') || msg.includes('mismatch') || msg.includes('Draft snapshot required')) {
+    const errObj = err as { code?: string; message?: string } | null;
+    const code = errObj?.code;
+    const rejection = classifySeasonalDraftRejection(err);
+    if (rejection) {
       return {
         status: 'stale',
         receipt: null,
         changesCount: changes.length,
-        error: 'Phiên bản kế hoạch mùa đã thay đổi bởi người dùng khác. Vui lòng tải lại dữ liệu.',
-        errorCode: '40001',
+        error: rejection === 'permission'
+          ? 'Bạn không có quyền lưu thay đổi này. Hãy kiểm tra tài khoản và quyền chỉnh sửa lịch mùa.'
+          : 'Máy chủ đã từ chối yêu cầu lưu vì dữ liệu hoặc phiên bản không còn hợp lệ. Hãy tải lại và rà soát trước khi sửa lại.',
+        errorCode: code ?? rejection.toUpperCase(),
       };
     }
 
@@ -501,7 +508,7 @@ export async function saveSeasonalPlanningDraft(
       status: 'error',
       receipt: null,
       changesCount: changes.length,
-      error: msg,
+      error: errObj?.message || String(err),
       errorCode: code,
     };
   }

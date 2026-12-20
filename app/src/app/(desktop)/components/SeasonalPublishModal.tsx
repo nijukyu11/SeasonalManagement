@@ -15,6 +15,7 @@ import {
   formatDayRanges,
   formatFlightNumber,
 } from '@/lib/seasonalDiffFormatters';
+import { classifySeasonalDraftRejection } from '@/lib/supabaseErrorPolicy';
 import { formatUiError, formatUiRecord, formatUiValue } from '@/lib/uiDisplayText';
 import type { FlightRecord } from '@/lib/types';
 import type {
@@ -102,6 +103,7 @@ export default function SeasonalPublishModal({
           afterIndex: 0,
           pageSize: diffPageSize,
         }).catch((err) => {
+          if (classifySeasonalDraftRejection(err) === 'stale') throw err;
           if (generation === requestGeneration.current) {
             setImpactError(formatUiError(err, 'Không tải được tác động đến vận hành.'));
           }
@@ -120,7 +122,9 @@ export default function SeasonalPublishModal({
     } catch (err: unknown) {
       if (generation !== requestGeneration.current) return;
       setStage('error');
-      setErrorMessage(formatUiError(err, 'Không thể tạo bản xem trước công bố.'));
+      setErrorMessage(classifySeasonalDraftRejection(err) === 'stale'
+        ? 'Lịch đã thay đổi. Hãy tải lại bản so sánh trước khi công bố.'
+        : formatUiError(err, 'Không thể tạo bản xem trước công bố.'));
     } finally {
       if (generation === requestGeneration.current) setDiffLoading(false);
     }
@@ -182,6 +186,7 @@ export default function SeasonalPublishModal({
       if (page.stale) setIsStale(true);
     } catch (err: unknown) {
       if (generation === requestGeneration.current) {
+        if (classifySeasonalDraftRejection(err) === 'stale') setIsStale(true);
         setDiffError(formatUiError(err, 'Không tải được chi tiết thay đổi.'));
       }
     } finally {
@@ -209,6 +214,7 @@ export default function SeasonalPublishModal({
       if (page.stale) setIsStale(true);
     } catch (err: unknown) {
       if (generation === requestGeneration.current) {
+        if (classifySeasonalDraftRejection(err) === 'stale') setIsStale(true);
         setImpactError(formatUiError(err, 'Không tải được tác động đến vận hành.'));
       }
     } finally {
@@ -241,10 +247,9 @@ export default function SeasonalPublishModal({
       setStage('committed');
     } catch (err: unknown) {
       setStage('preview');
-      const errObj = err as { code?: string; message?: string };
-      if (errObj.code === '40001' || errObj.message?.includes('stale')) {
+      if (classifySeasonalDraftRejection(err) === 'stale' || (err instanceof Error && /stale/i.test(err.message))) {
         setIsStale(true);
-        setErrorMessage('Dữ liệu lịch mùa hoặc phạm vi lịch ngày đã thay đổi. Vui lòng tải lại bản so sánh.');
+        setErrorMessage(null);
       } else {
         setErrorMessage(formatUiError(err, 'Không thể công bố lịch bay.'));
       }

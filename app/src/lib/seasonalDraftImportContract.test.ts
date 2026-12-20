@@ -17,6 +17,7 @@ import {
   loadSeasonalDraftImportRecoveryReceipt,
   markSeasonalDraftImportRecoveryCommitted,
   persistSeasonalDraftImportRecoveryReceipt,
+  seasonalDraftImportRejectionMessage,
   type SeasonalDraftImportCommittedResult,
   type SeasonalDraftImportPreviewResult,
   type SeasonalDraftImportResponse,
@@ -286,4 +287,9 @@ test('legacy pending receipt detection does not interpret legacy receipt as nati
   // Clear legacy clears without touching native
   clearLegacySeasonalImportReceipts(storage);
   assert.equal(hasLegacySeasonalImportPendingReceipt(storage), false);
+});
+test('seasonal import rejections guide the operator to review the file or access', () => {
+  assert.match(seasonalDraftImportRejectionMessage('permission'), /quyền truy cập/i);
+  assert.match(seasonalDraftImportRejectionMessage('stale'), /tải lại dữ liệu.*rà soát/i);
+  assert.match(seasonalDraftImportRejectionMessage('validation'), /tải lại dữ liệu.*rà soát/i);
 });

@@ -160,7 +160,7 @@ test('saveSeasonalPlanningDraft catches stale conflict (40001) and returns stale
 
   assert.equal(result.status, 'stale');
   assert.equal(result.errorCode, '40001');
-  assert.ok(result.error?.includes('thay đổi bởi người dùng khác'));
+  assert.match(result.error ?? '', /tải lại và rà soát/i);
 });
 
 test('getSeasonalPlanningExportLegs filters deleted draft records and materializes active legs', async () => {
@@ -395,7 +395,7 @@ test('loadFullSeasonalDraftRecords pages across batches and sends expectedEpoch 
     },
     {
       status: 'ok' as const,
-      revision: '6',
+      revision: '5',
       epoch: 'ep1',
       serverHighWater: '20',
       hasMore: false,
@@ -445,9 +445,27 @@ test('loadFullSeasonalDraftRecords pages across batches and sends expectedEpoch 
     expectedEpoch: 'ep1',
     expectedRevision: '5',
   });
-  assert.equal(result.revision, '6');
+  assert.equal(result.revision, '5');
   assert.equal(result.epoch, 'ep1');
   assert.equal(result.records.length, 2);
+});
+
+test('draft reload discards partial pages on drift and stops on repeated conflicts', async () => {
+  const page = { status: 'ok' as const, epoch: 'e', revision: '1', serverHighWater: '1', drafts: [], hasMore: true, nextDraftId: 'old' };
+  const pages = [page, { ...page, revision: '2' }, { ...page, revision: '3', hasMore: false }];
+  const cursors: Array<string | null | undefined> = [];
+  const snapshot = await loadFullSeasonalDraftRecords('W26', async ({ afterDraftId }) => {
+    cursors.push(afterDraftId);
+    return pages.shift()!;
+  });
+  assert.deepEqual(cursors, [null, 'old', null]);
+  assert.equal(snapshot.revision, '3');
+  let calls = 0;
+  await assert.rejects(loadFullSeasonalDraftRecords('W26', async () => {
+    if (++calls > 3) throw new Error('unbounded restart');
+    return { ...page, status: 'snapshot_changed' };
+  }), /thay đổi liên tục/);
+  await assert.rejects(loadFullSeasonalDraftRecords('W26', async () => page), /tải đủ bản nháp/);
 });
 
 test('createInitialDraftSaveState initializes idle unconfirmed-free state', () => {
@@ -558,29 +576,43 @@ test('executeSeasonalPlanningDraftSave retains exact requestId and request on fa
   assert.deepEqual(firstPayload.changes, secondPayload.changes);
 });
 
-test('executeSeasonalPlanningDraftSave handles stale 40001 conflict without false saved status', async () => {
-  const modifiedRecord: FlightRecord = {
-    ...BASE_RECORD,
-    schedule: '11:00',
-  };
+test('deterministic PT409 and legacy validation rejections release the pending retry lock', async () => {
+  const modifiedRecord: FlightRecord = { ...BASE_RECORD, schedule: '11:00' };
+  for (const rejection of [
+    Object.assign(new Error('Stale seasonal draft revision'), { code: 'PT409' }),
+    Object.assign(new Error('Stale snapshot'), { code: '40001' }),
+    Object.assign(new Error('invalid seasonal schedule'), { code: '23514' }),
+  ]) {
+    let calls = 0;
+    const { state, result } = await executeSeasonalPlanningDraftSave({
+      seasonId: 'W26',
+      currentRecords: [modifiedRecord],
+      baseRecords: [BASE_RECORD],
+      expectedRevision: 5,
+      applyFn: async () => { calls += 1; throw rejection; },
+    });
 
-  const { state, result } = await executeSeasonalPlanningDraftSave({
-    seasonId: 'W26',
-    currentRecords: [modifiedRecord],
-    baseRecords: [BASE_RECORD],
-    expectedRevision: 5,
-    applyFn: async () => {
-      const err = new Error('Stale snapshot');
-      (err as Error & { code?: string }).code = '40001';
-      throw err;
-    },
+    assert.equal(result.status, 'stale');
+    assert.equal(state.status, 'stale');
+    assert.equal(state.hasUnconfirmedChanges, false);
+    assert.equal(state.pendingRequest, null);
+    assert.match(state.error ?? '', /tải lại và rà soát/i);
+    const retry = await retrySeasonalPlanningDraft(state);
+    assert.equal(retry.result, null);
+    assert.equal(calls, 1);
+  }
+});
+
+test('invalid acknowledgement keeps exact request until a definitive response', async () => {
+  const { state } = await executeSeasonalPlanningDraftSave({
+    seasonId: 'W26', currentRecords: [{ ...BASE_RECORD, schedule: '11:00' }], baseRecords: [BASE_RECORD],
+    expectedRevision: 5, requestId: 'lost-ack', applyFn: async () => ({} as SeasonalDraftMutationReceipt),
   });
-
-  assert.equal(result.status, 'stale');
-  assert.equal(state.status, 'stale');
-  assert.equal(state.hasUnconfirmedChanges, true);
-  assert.equal(state.errorCode, '40001');
-  assert.notEqual(state.status, 'saved');
+  assert.equal(state.pendingRequest?.requestId, 'lost-ack');
+  const retried = await retrySeasonalPlanningDraft(state, async () => { throw { code: 'PT409' }; });
+  assert.equal(retried.state.pendingRequest, null);
+  assert.equal(retried.state.hasUnconfirmedChanges, false);
+  assert.equal(retried.state.status, 'stale');
 });
 
 test('executeSeasonalPlanningDraftSave returns idle state without false saved status when no mutations exist', async () => {

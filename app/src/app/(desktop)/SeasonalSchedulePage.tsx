@@ -31,6 +31,7 @@ import {
 } from '@/lib/detailedScheduleState';
 import { buildImportProgress, buildLoadProgress, type ImportProgress, type LoadProgress } from '@/lib/importProgress';
 import { buildSeasonDisplayLabel, getDirtyImportGuard } from '@/lib/importSeasonRules';
+import { classifySeasonalDraftRejection } from '@/lib/supabaseErrorPolicy';
 import {
   buildSeasonalDraftImportRecoveryReceipt,
   clearLegacySeasonalImportReceipts,
@@ -41,6 +42,7 @@ import {
   markSeasonalDraftImportRecoveryCommitted,
   persistSeasonalDraftImportRecoveryReceipt,
   prepareSeasonalDraftImportStageInput,
+  seasonalDraftImportRejectionMessage,
   type SeasonalDraftImportCommittedResult,
   type SeasonalDraftImportPreviewResult,
   type SeasonalDraftImportRecoveryReceipt,
@@ -442,6 +444,9 @@ export default function HomePage() {
       modHistory,
     });
   }, [activeSeason?.id, canonicalReloadError, draftSaveState, modHistory]);
+  const draftWriteBlocked = isSeasonalPlanningV1Enabled() && (
+    draftSaveState.status === 'saving' || draftSaveState.status === 'stale' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError)
+  );
   const seasonalFileActionActive = activeFileActionToken !== null;
   const seasonalMutationActive = activeMutationToken !== null;
   const seasonalImportRecoveryPending = pendingImportAttempt !== null || pendingCommittedImport !== null;
@@ -475,16 +480,11 @@ export default function HomePage() {
     setActiveFileActionToken((current) => current === operation.token ? null : current);
   }, []);
   const beginSeasonalMutation = useCallback(() => {
-    if (!canWriteSeasonal) return null;
-    if (isSeasonalPlanningV1Enabled()) {
-      if (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError)) {
-        return null;
-      }
-    }
+    if (!canWriteSeasonal || draftWriteBlocked) return null;
     const operation = fileActionControllerRef.current.beginMutation();
     if (operation) setActiveMutationToken(operation.token);
     return operation;
-  }, [canWriteSeasonal, canonicalReloadError, draftSaveState.hasUnconfirmedChanges, draftSaveState.status]);
+  }, [canWriteSeasonal, draftWriteBlocked]);
   const finishSeasonalMutation = useCallback((operation: SeasonalMutationOperation) => {
     fileActionControllerRef.current.finishMutation(operation);
     setActiveMutationToken((current) => current === operation.token ? null : current);
@@ -593,6 +593,7 @@ export default function HomePage() {
       try {
         const draftData = await loadFullSeasonalDraftRecords(activeSeason.id, getSeasonalDraftWindowV1);
         latestDraftRevisionRef.current = draftData.revision;
+        latestDraftEpochRef.current = draftData.epoch;
         setFlightRecords(draftData.records);
         const nextRows = buildPatternRowsFromRecords(draftData.records, modifications);
         setDisplayRows(enrichRows(nextRows));
@@ -623,6 +624,8 @@ export default function HomePage() {
         }
         try {
           const draftData = await loadFullSeasonalDraftRecords(activeSeason.id, getSeasonalDraftWindowV1);
+          latestDraftRevisionRef.current = draftData.revision;
+          latestDraftEpochRef.current = draftData.epoch;
           setFlightRecords(draftData.records);
           const nextRows = buildPatternRowsFromRecords(draftData.records, modifications);
           setDisplayRows(enrichRows(nextRows));
@@ -895,6 +898,15 @@ export default function HomePage() {
 
   const handleRetryLoad = useCallback(async () => {
     if (!activeSeason || fileActionControllerRef.current.isFileActionActive()) return;
+    if (draftSaveState.status === 'stale' && hasDraftChanges) {
+      const discard = await showConfirm({
+        title: 'Tải lại bản nháp?',
+        message: 'Tải lại sẽ thay thế các chỉnh sửa đang giữ trên màn hình. Hãy chọn Hủy nếu cần giữ lại hoặc sao chép các thay đổi trước khi tiếp tục.',
+        tone: 'warning',
+        confirmLabel: 'Tải lại',
+      });
+      if (!discard) return;
+    }
     setLoading(true);
     setLoadError(null);
     try {
@@ -905,7 +917,7 @@ export default function HomePage() {
     } finally {
       setLoading(false);
     }
-  }, [activeSeason, loadSeasonRows]);
+  }, [activeSeason, draftSaveState.status, hasDraftChanges, loadSeasonRows, showConfirm]);
 
   const formatDate = (raw: string | number | undefined): string => {
     if (!raw) return '—';
@@ -1390,9 +1402,7 @@ export default function HomePage() {
   ]);
   const handleUndo = useCallback(async (targetEntry: ModHistoryEntry) => {
     if (!activeSeason || syncInProgress) return;
-    if (isSeasonalPlanningV1Enabled() && (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError))) {
-      return;
-    }
+    if (draftWriteBlocked) return;
     const mutation = beginSeasonalMutation();
     if (!mutation) return;
     setIsUndoing(true);
@@ -1452,16 +1462,15 @@ export default function HomePage() {
           },
         });
         setDraftSaveState((prev) => ({ ...saveResult.state, lastSavedAt: saveResult.state.lastSavedAt ?? prev.lastSavedAt }));
-        if (saveResult.result.status === 'stale') {
-          throw new Error('Phiên bản kế hoạch mùa đã thay đổi bởi người dùng khác. Vui lòng tải lại dữ liệu.');
-        }
-        if (saveResult.result.status === 'error') {
+        if (saveResult.result.status === 'stale' || saveResult.result.status === 'error') {
           throw new Error(saveResult.result.error || 'Lưu thay đổi kế hoạch mùa thất bại.');
         }
         if (saveResult.result.receipt) {
           latestDraftRevisionRef.current = saveResult.result.receipt.revision;
           try {
             const draftData = await loadFullSeasonalDraftRecords(activeSeason.id, getSeasonalDraftWindowV1);
+            latestDraftRevisionRef.current = draftData.revision;
+            latestDraftEpochRef.current = draftData.epoch;
             nextRecords = draftData.records;
             setCanonicalReloadError(null);
           } catch (reloadErr) {
@@ -1535,7 +1544,7 @@ export default function HomePage() {
       setIsUndoing(false);
       finishSeasonalMutation(mutation);
     }
-  }, [activeSeason, applySeasonData, beginSeasonalMutation, canonicalReloadError, draftSaveState, finishSeasonalMutation, flightRecords, modHistory, modifications, publishSeasonalWorkspaceChange, showAlert, syncInProgress]);
+  }, [activeSeason, applySeasonData, beginSeasonalMutation, draftWriteBlocked, finishSeasonalMutation, flightRecords, modHistory, modifications, publishSeasonalWorkspaceChange, showAlert, syncInProgress]);
 
   const handleDiscardSeasonalDraft = useCallback(() => {
     if (!activeSeason || !draftState) return;
@@ -1630,10 +1639,7 @@ export default function HomePage() {
         });
         setDraftSaveState((prev) => ({ ...saveResult.state, lastSavedAt: saveResult.state.lastSavedAt ?? prev.lastSavedAt }));
         const planningResult = saveResult.result;
-        if (planningResult.status === 'stale') {
-          throw new Error('Phiên bản kế hoạch mùa đã thay đổi bởi người dùng khác. Vui lòng tải lại dữ liệu trước khi lưu.');
-        }
-        if (planningResult.status === 'error') {
+        if (planningResult.status === 'stale' || planningResult.status === 'error') {
           throw new Error(planningResult.error || 'Lỗi lưu bản nháp mùa lên server.');
         }
         if (planningResult.receipt) {
@@ -1777,7 +1783,7 @@ export default function HomePage() {
   });
   const handleOpenPublishModal = useCallback(async () => {
     if (!canWriteSeasonal || syncInProgress || fileActionControllerRef.current.isFileActionActive()) return;
-    if (isSeasonalPlanningV1Enabled() && (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError))) {
+    if (draftWriteBlocked) {
       void showAlert({
         title: 'Chưa thể công bố',
         message: 'Không thể công bố khi bản nháp đang được lưu hoặc có thay đổi chưa được xác nhận bởi máy chủ.',
@@ -1798,7 +1804,7 @@ export default function HomePage() {
       }
     }
     setIsPublishModalOpen(true);
-  }, [canWriteSeasonal, canonicalReloadError, commitDraftBeforeSave, draftSaveState.hasUnconfirmedChanges, draftSaveState.status, hasDraftChanges, showAlert, syncInProgress]);
+  }, [canWriteSeasonal, commitDraftBeforeSave, draftWriteBlocked, hasDraftChanges, showAlert, syncInProgress]);
 
   const handleDraftRestored = useCallback(async () => {
     if (!activeSeason) throw new Error('Season context unavailable during restore reload');
@@ -1947,16 +1953,15 @@ export default function HomePage() {
           },
         });
         setDraftSaveState((prev) => ({ ...saveResult.state, lastSavedAt: saveResult.state.lastSavedAt ?? prev.lastSavedAt }));
-        if (saveResult.result.status === 'stale') {
-          throw new Error('Phiên bản kế hoạch mùa đã thay đổi bởi người dùng khác. Vui lòng tải lại dữ liệu.');
-        }
-        if (saveResult.result.status === 'error') {
+        if (saveResult.result.status === 'stale' || saveResult.result.status === 'error') {
           throw new Error(saveResult.result.error || 'Lưu thay đổi kế hoạch mùa thất bại.');
         }
         if (saveResult.result.receipt) {
           latestDraftRevisionRef.current = saveResult.result.receipt.revision;
           try {
             const draftData = await loadFullSeasonalDraftRecords(activeSeason.id, getSeasonalDraftWindowV1);
+            latestDraftRevisionRef.current = draftData.revision;
+            latestDraftEpochRef.current = draftData.epoch;
             effectiveRecords = draftData.records;
             const refreshedRows = buildPatternRowsFromRecords(draftData.records, new Map());
             applySeasonData(refreshedRows, draftData.records, new Map());
@@ -2071,10 +2076,7 @@ export default function HomePage() {
           },
         });
         setDraftSaveState((prev) => ({ ...saveResult.state, lastSavedAt: saveResult.state.lastSavedAt ?? prev.lastSavedAt }));
-        if (saveResult.result.status === 'stale') {
-          throw new Error('Phiên bản kế hoạch mùa đã thay đổi bởi người dùng khác. Vui lòng tải lại dữ liệu.');
-        }
-        if (saveResult.result.status === 'error') {
+        if (saveResult.result.status === 'stale' || saveResult.result.status === 'error') {
           throw new Error(saveResult.result.error || 'Lưu thay đổi kế hoạch mùa thất bại.');
         }
         if (saveResult.result.receipt) {
@@ -2182,10 +2184,7 @@ export default function HomePage() {
           },
         });
         setDraftSaveState((prev) => ({ ...saveResult.state, lastSavedAt: saveResult.state.lastSavedAt ?? prev.lastSavedAt }));
-        if (saveResult.result.status === 'stale') {
-          throw new Error('Phiên bản kế hoạch mùa đã thay đổi bởi người dùng khác. Vui lòng tải lại dữ liệu.');
-        }
-        if (saveResult.result.status === 'error') {
+        if (saveResult.result.status === 'stale' || saveResult.result.status === 'error') {
           throw new Error(saveResult.result.error || 'Lưu thay đổi kế hoạch mùa thất bại.');
         }
         if (saveResult.result.receipt) {
@@ -2538,6 +2537,7 @@ export default function HomePage() {
       setPendingImportAttempt(null);
       setImportPreviewState({ kind: 'idle' });
     } catch (error) {
+      if (!isOperatorSessionEpochCurrent(operatorSessionEpoch)) return;
       setPendingImportAttempt(receipt);
       void showAlert({
         title: 'Không thể kiểm tra trạng thái nhập',
@@ -2731,9 +2731,15 @@ export default function HomePage() {
       if (sal?.skipped.length) attemptedImport.importMode = 'partial';
       await stagePreparedSeasonalImport(attemptedImport, operation, operatorSessionEpoch, salReport);
     } catch (err) {
+      if (!isOperatorSessionEpochCurrent(operatorSessionEpoch)) return;
       console.error('Upload error:', err);
       setImportPreviewState({ kind: 'idle' });
-      void showAlert({ title: 'Nhập tệp thất bại', message: getLoadErrorMessage(err), tone: 'error' });
+      const rejection = classifySeasonalDraftRejection(err);
+      void showAlert({
+        title: rejection ? 'Cần tải lại và rà soát dữ liệu' : 'Nhập tệp thất bại',
+        message: rejection ? seasonalDraftImportRejectionMessage(rejection) : getLoadErrorMessage(err),
+        tone: 'error',
+      });
     } finally {
       setUploading(false);
       setUploadProgress(null);
@@ -2752,26 +2758,59 @@ export default function HomePage() {
   ]);
 
   const handleCancelImportPreview = useCallback(async () => {
-    if (importPreviewState.kind !== 'preview') return;
+    if (!canWriteSeasonal || importPreviewState.kind !== 'preview') return;
     const preview = importPreviewState.result;
+    const block = getSeasonalFileActionBlock({
+      action: 'import',
+      hasDraftChanges: latestDraftStateRef.current.hasDraftChanges,
+      busy: isSeasonalFileActionBusyNow(),
+    });
+    if (block) {
+      void showAlert({ title: 'Hủy nhập tệp bị chặn', message: formatSeasonalFileActionBlockMessage(block), tone: 'warning' });
+      return;
+    }
+    const operation = beginSeasonalFileAction('import');
+    if (!operation) return;
+    const operatorSessionEpoch = getOperatorSessionEpoch();
     setUploading(true);
     try {
+      const invalidation = validateSeasonalFileAction(operation);
+      if (invalidation) {
+        showSeasonalFileActionInvalidation('import', invalidation);
+        return;
+      }
+      if (!isOperatorSessionEpochCurrent(operatorSessionEpoch)) return;
       if (preview.status === 'validated') {
         await cancelSeasonalDraftImportV1(preview.batchId);
+        if (!isOperatorSessionEpochCurrent(operatorSessionEpoch)) return;
       }
       clearSeasonalDraftImportRecoveryReceipt(typeof window !== 'undefined' ? window.localStorage : null, { ownerUserId: currentOperatorUserIdRef.current });
       setPendingImportAttempt(null);
       setImportPreviewState({ kind: 'idle' });
-    } catch (error) {
+    } catch {
+      if (!isOperatorSessionEpochCurrent(operatorSessionEpoch)) return;
+      // A refused cancellation may mean the batch was already committed elsewhere.
+      setImportPreviewState({ kind: 'idle' });
       void showAlert({
-        title: 'Hủy nhập tệp thất bại',
-        message: getLoadErrorMessage(error),
+        title: 'Chưa thể hủy lô nhập',
+        message: 'Lô nhập có thể đã được ghi nhận. Chọn “Tiếp tục/Kiểm tra” để xem trạng thái trên máy chủ.',
         tone: 'warning',
       });
     } finally {
       setUploading(false);
+      finishSeasonalFileAction(operation);
     }
-  }, [importPreviewState, setPendingImportAttempt, showAlert]);
+  }, [
+    canWriteSeasonal,
+    beginSeasonalFileAction,
+    finishSeasonalFileAction,
+    importPreviewState,
+    isSeasonalFileActionBusyNow,
+    setPendingImportAttempt,
+    showAlert,
+    showSeasonalFileActionInvalidation,
+    validateSeasonalFileAction,
+  ]);
 
   const handleCommitImportPreview = useCallback(async () => {
     if (!canWriteSeasonal || importPreviewState.kind !== 'preview') return;
@@ -2828,6 +2867,8 @@ export default function HomePage() {
 
       await applyCommittedSeasonalDraftImport(commitRes, preview.seasonId, preview.seasonCode, preview.counts.sourceRowCount);
     } catch (error) {
+      if (!isOperatorSessionEpochCurrent(operatorSessionEpoch)) return;
+      const rejection = classifySeasonalDraftRejection(error);
       const message = getLoadErrorMessage(error);
       if (committed && committedResult) {
         void showAlert({
@@ -2835,21 +2876,21 @@ export default function HomePage() {
           message: `Lô nhập đã ghi nhận thành công vào bản nháp mùa ${preview.seasonCode}, nhưng không thể làm mới dữ liệu giao diện: ${message}. Vui lòng bấm "Làm mới dữ liệu" để thử lại.`,
           tone: 'warning',
         });
-      } else if (/stale|changed|expired/i.test(message)) {
+      } else if (rejection) {
         clearSeasonalDraftImportRecoveryReceipt(typeof window !== 'undefined' ? window.localStorage : null, { ownerUserId: currentOperatorUserIdRef.current });
         setPendingImportAttempt(null);
         setImportPreviewState({ kind: 'idle' });
         void showAlert({
-          title: 'Bản nháp đã thay đổi',
-          message: 'Bản nháp mùa đã thay đổi hoặc phiên bản hết hạn. Vui lòng thử nạp lại file.',
+          title: 'Cần tải lại và rà soát dữ liệu',
+          message: seasonalDraftImportRejectionMessage(rejection),
           tone: 'warning',
         });
       } else {
         setPendingImportAttempt(receipt);
-        setImportPreviewState({ kind: 'preview', result: preview, confirmation: '' });
+        setImportPreviewState({ kind: 'idle' });
         void showAlert({
-          title: 'Lỗi nạp bản nháp',
-          message: message || 'Lỗi không xác định khi commit bản nháp mùa.',
+          title: 'Chưa xác nhận được lô nhập',
+          message: `${message} Chọn “Tiếp tục/Kiểm tra” để kiểm tra trạng thái trước khi thử lại.`,
           tone: 'warning',
         });
       }
@@ -2943,13 +2984,13 @@ export default function HomePage() {
                 {draftSaveState.status === 'stale' && (
                   <span className="flex items-center gap-1.5 rounded-full border border-amber-400 bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-950">
                     <span className="material-symbols-outlined text-[16px]">warning</span>
-                    <span>Xung đột phiên bản</span>
+                    <span>Bản nháp bị từ chối; cần tải lại và rà soát</span>
                     <button
                       type="button"
                       onClick={() => { void handleRetryLoad(); }}
                       className="ml-1 rounded bg-amber-800 px-2 py-0.5 text-xs text-white hover:bg-amber-700 font-medium"
                     >
-                      Tải lại
+                      Tải lại &amp; rà soát
                     </button>
                   </span>
                 )}
@@ -3022,10 +3063,10 @@ export default function HomePage() {
                 className="flex items-center gap-2 rounded-lg bg-primary px-3 py-1.5 font-label-caps text-label-caps text-on-primary shadow-sm transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
                 onClick={() => {
                   if (!canWriteSeasonal) return;
-                  if (isSeasonalPlanningV1Enabled() && (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError))) return;
+                  if (draftWriteBlocked) return;
                   if (!fileActionControllerRef.current.isFileActionActive()) setIsNewFlightOpen(true);
                 }}
-                disabled={!canWriteSeasonal || syncInProgress || hasDraftChanges || seasonalFileActionActive || (isSeasonalPlanningV1Enabled() && (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError)))}
+                disabled={!canWriteSeasonal || syncInProgress || hasDraftChanges || seasonalFileActionActive || draftWriteBlocked}
                 title="Tạo mới chuyến bay mùa"
               >
                 <span className="material-symbols-outlined text-[16px]">add</span>
@@ -3034,7 +3075,7 @@ export default function HomePage() {
               <div className="relative">
                 <button
                   className="flex items-center gap-2 rounded-lg border border-outline-variant px-3 py-1.5 font-label-caps text-label-caps text-on-surface transition-colors hover:bg-surface-container-low disabled:cursor-not-allowed disabled:opacity-40"
-                  disabled={!canWriteSeasonal || syncInProgress || hasDraftChanges || modHistory.length === 0 || isUndoing || seasonalFileActionActive || (isSeasonalPlanningV1Enabled() && (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError)))}
+                  disabled={!canWriteSeasonal || syncInProgress || hasDraftChanges || modHistory.length === 0 || isUndoing || seasonalFileActionActive || draftWriteBlocked}
                   onClick={() => setIsUndoOpen(!isUndoOpen)}
                   title="Hoàn tác thay đổi cục bộ"
                 >
@@ -3059,7 +3100,7 @@ export default function HomePage() {
                             </div>
                             <button
                               onClick={() => handleUndo(entry)}
-                              disabled={!canWriteSeasonal || isUndoing || seasonalFileActionActive || (isSeasonalPlanningV1Enabled() && (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError)))}
+                              disabled={!canWriteSeasonal || isUndoing || seasonalFileActionActive || draftWriteBlocked}
                               className="flex-shrink-0 rounded-lg bg-error-container px-3 py-1.5 text-xs font-medium text-on-error-container transition-colors hover:bg-error/20 disabled:opacity-50"
                             >
                               {idx === 0 ? 'Hoàn tác' : 'Khôi phục'}
@@ -3075,7 +3116,7 @@ export default function HomePage() {
                 <button
                   className="flex items-center gap-2 rounded-lg bg-emerald-700 px-3 py-1.5 font-label-caps text-label-caps text-white shadow-sm transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-40"
                   onClick={() => { void handleOpenPublishModal(); }}
-                  disabled={!canWriteSeasonal || syncInProgress || seasonalFileActionActive || (isSeasonalPlanningV1Enabled() && (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError)))}
+                  disabled={!canWriteSeasonal || syncInProgress || seasonalFileActionActive || draftWriteBlocked}
                   title="Công bố lịch bay mùa sang phân hệ Vận hành (Operations)"
                 >
                   <span className="material-symbols-outlined text-[16px]">publish</span>
@@ -3235,7 +3276,7 @@ export default function HomePage() {
                 type="button"
                 className="flex items-center gap-1.5 bg-primary text-on-primary text-xs font-semibold px-3 py-1.5 rounded-md hover:bg-primary-container hover:text-on-primary-container transition-colors shadow-sm disabled:cursor-not-allowed disabled:opacity-40"
                 onClick={handleImportClick}
-                disabled={seasonalFileActionBusy || hasDraftChanges || seasonalImportRecoveryPending || !canWriteSeasonal || (isSeasonalPlanningV1Enabled() && (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError)))}
+                disabled={seasonalFileActionBusy || hasDraftChanges || seasonalImportRecoveryPending || !canWriteSeasonal || draftWriteBlocked}
                 title={!canWriteSeasonal ? 'Bạn không có quyền biên tập lịch mùa (seasonal.write)' : 'Nhập toàn bộ lịch mùa vào bản nháp'}
               >
                 <span className="material-symbols-outlined text-[16px]">cloud_upload</span>
@@ -3511,7 +3552,7 @@ export default function HomePage() {
                                   <button
                                     className="inline-flex h-6 items-center gap-0.5 rounded px-1.5 text-[11px] font-semibold text-primary hover:bg-primary-container/40 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                                     title="Hiện các chặng bay phù hợp để liên kết"
-                                    disabled={!canWriteSeasonal || seasonalFileActionActive}
+                                    disabled={!canWriteSeasonal || seasonalFileActionActive || draftWriteBlocked}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       if (canWriteSeasonal && !fileActionControllerRef.current.isFileActionActive()) setLinkModalGroupKey(group.key);
@@ -3525,7 +3566,7 @@ export default function HomePage() {
                                   <button
                                     className="inline-flex h-6 items-center gap-0.5 rounded px-1.5 text-[11px] font-semibold text-tertiary hover:bg-tertiary-container/40 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                                     title="Hủy liên kết toàn bộ dòng Lịch mùa này"
-                                    disabled={!canWriteSeasonal || seasonalFileActionActive || (isSeasonalPlanningV1Enabled() && (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError)))}
+                                    disabled={!canWriteSeasonal || seasonalFileActionActive || draftWriteBlocked}
                                     onClick={(e) => { e.stopPropagation(); handleUnlinkGroup(group); }}
                                   >
                                     <span className="material-symbols-outlined text-[14px]">link_off</span>
@@ -3535,7 +3576,7 @@ export default function HomePage() {
                                 <button
                                   className="inline-flex h-6 w-6 items-center justify-center rounded text-outline hover:bg-error-container hover:text-error transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                                   title="Xóa nhóm chuyến bay"
-                                  disabled={!canWriteSeasonal || seasonalFileActionActive || (isSeasonalPlanningV1Enabled() && (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError)))}
+                                  disabled={!canWriteSeasonal || seasonalFileActionActive || draftWriteBlocked}
                                   onClick={(e) => { e.stopPropagation(); handleDeleteGroup(group); }}
                                 >
                                   <span className="material-symbols-outlined text-[16px]">delete</span>
@@ -3722,16 +3763,15 @@ export default function HomePage() {
                 },
               });
               setDraftSaveState((prev) => ({ ...saveResult.state, lastSavedAt: saveResult.state.lastSavedAt ?? prev.lastSavedAt }));
-              if (saveResult.result.status === 'stale') {
-                throw new Error('Phiên bản kế hoạch mùa đã thay đổi bởi người dùng khác. Vui lòng tải lại dữ liệu.');
-              }
-              if (saveResult.result.status === 'error') {
+              if (saveResult.result.status === 'stale' || saveResult.result.status === 'error') {
                 throw new Error(saveResult.result.error || 'Lưu thay đổi kế hoạch mùa thất bại.');
               }
               if (saveResult.result.status === 'saved' && saveResult.result.receipt) {
                 latestDraftRevisionRef.current = saveResult.result.receipt.revision;
                 try {
                   const draftData = await loadFullSeasonalDraftRecords(activeSeason.id, getSeasonalDraftWindowV1);
+                  latestDraftRevisionRef.current = draftData.revision;
+                  latestDraftEpochRef.current = draftData.epoch;
                   committedRecords = draftData.records;
                   committedRows = buildPatternRowsFromRecords(committedRecords, modifications);
                   setCanonicalReloadError(null);
@@ -3803,7 +3843,7 @@ export default function HomePage() {
           isRestricted={
             syncInProgress ||
             (seasonalFileActionActive && (!restoreFileActionToken || activeFileActionToken !== restoreFileActionToken)) ||
-            (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges) ||
+            draftWriteBlocked ||
             modifications.size > 0
           }
           restrictedReason={
@@ -3813,6 +3853,8 @@ export default function HomePage() {
               ? 'Đang xử lý tệp lịch bay'
               : draftSaveState.status === 'saving'
               ? 'Đang lưu bản nháp'
+              : draftSaveState.status === 'stale' || canonicalReloadError
+              ? 'Cần tải lại bản nháp trước khi khôi phục'
               : draftSaveState.hasUnconfirmedChanges || modifications.size > 0
               ? 'Có thay đổi chưa lưu trong bản nháp'
               : undefined

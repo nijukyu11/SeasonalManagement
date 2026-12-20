@@ -356,6 +356,7 @@ function DetailedScheduleContent() {
     isRestoringDraft ||
     (isSeasonalPlanningV1Enabled() && (
       draftSaveState.status === 'saving' ||
+      draftSaveState.status === 'stale' ||
       draftSaveState.hasUnconfirmedChanges ||
       Boolean(canonicalReloadError)
     ));
@@ -790,10 +791,7 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
           },
         });
         setDraftSaveState((prev) => ({ ...saveResult.state, lastSavedAt: saveResult.state.lastSavedAt ?? prev.lastSavedAt }));
-        if (saveResult.result.status === 'stale') {
-          throw new Error('Phiên bản kế hoạch mùa đã thay đổi bởi người dùng khác. Vui lòng tải lại dữ liệu.');
-        }
-        if (saveResult.result.status === 'error') {
+        if (saveResult.result.status === 'stale' || saveResult.result.status === 'error') {
           throw new Error(saveResult.result.error || 'Lưu thay đổi kế hoạch mùa thất bại.');
         }
         if (saveResult.result.receipt) {
@@ -892,10 +890,7 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
           },
         });
         setDraftSaveState((prev) => ({ ...saveResult.state, lastSavedAt: saveResult.state.lastSavedAt ?? prev.lastSavedAt }));
-        if (saveResult.result.status === 'stale') {
-          throw new Error('Phiên bản kế hoạch mùa đã thay đổi bởi người dùng khác. Vui lòng tải lại dữ liệu.');
-        }
-        if (saveResult.result.status === 'error') {
+        if (saveResult.result.status === 'stale' || saveResult.result.status === 'error') {
           throw new Error(saveResult.result.error || 'Lưu thay đổi kế hoạch mùa thất bại.');
         }
         if (saveResult.result.receipt) {
@@ -1084,10 +1079,7 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
           },
         });
         setDraftSaveState((prev) => ({ ...saveResult.state, lastSavedAt: saveResult.state.lastSavedAt ?? prev.lastSavedAt }));
-        if (saveResult.result.status === 'stale') {
-          throw new Error('Phiên bản kế hoạch mùa đã thay đổi bởi người dùng khác. Vui lòng tải lại dữ liệu.');
-        }
-        if (saveResult.result.status === 'error') {
+        if (saveResult.result.status === 'stale' || saveResult.result.status === 'error') {
           throw new Error(saveResult.result.error || 'Lưu thay đổi kế hoạch mùa thất bại.');
         }
         if (saveResult.result.status === 'saved' && saveResult.result.receipt) {
@@ -1232,10 +1224,7 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
         });
         setDraftSaveState((prev) => ({ ...saveResult.state, lastSavedAt: saveResult.state.lastSavedAt ?? prev.lastSavedAt }));
         const planningResult = saveResult.result;
-        if (planningResult.status === 'stale') {
-          throw new Error('Phiên bản kế hoạch mùa đã thay đổi bởi người dùng khác. Vui lòng tải lại dữ liệu trước khi lưu.');
-        }
-        if (planningResult.status === 'error') {
+        if (planningResult.status === 'stale' || planningResult.status === 'error') {
           throw new Error(planningResult.error || 'Lưu bản nháp kế hoạch mùa lên máy chủ thất bại.');
         }
         if (planningResult.receipt) {
@@ -1429,7 +1418,7 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
       });
       throw err;
     }
-  }, [publishDetailedWorkspaceChange, refreshDetailedState, season, setCurrentMods, setDraftSaveState, setDraftState, setFlightRecords, setHistoryDraftTokens, setModHistory, setSyncSummary, showAlert]);
+  }, [refreshDetailedWindow, season, setModHistory, showAlert]);
 
   const handleBeginRestore = useCallback(() => {
     if (isRestoringDraftRef.current) return true;
@@ -1515,10 +1504,7 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
             },
           });
           setDraftSaveState((prev) => ({ ...saveResult.state, lastSavedAt: saveResult.state.lastSavedAt ?? prev.lastSavedAt }));
-          if (saveResult.result.status === 'stale') {
-            throw new Error('Phiên bản kế hoạch mùa đã thay đổi bởi người dùng khác. Vui lòng tải lại dữ liệu.');
-          }
-          if (saveResult.result.status === 'error') {
+          if (saveResult.result.status === 'stale' || saveResult.result.status === 'error') {
             throw new Error(saveResult.result.error || 'Lưu thay đổi kế hoạch mùa thất bại.');
           }
           const affectedIds = entriesToUndo.flatMap((entry) => [
@@ -2109,10 +2095,11 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
                 {draftSaveState.status === 'stale' && (
                   <span className="flex items-center gap-1.5 rounded-full border border-amber-400 bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-950">
                     <span className="material-symbols-outlined text-[16px]">warning</span>
-                    <span>Xung đột phiên bản</span>
+                    <span title={draftSaveState.error ?? undefined}>Bản nháp bị từ chối; cần tải lại và rà soát</span>
                     <button
                       type="button"
-                      onClick={() => { void refreshDetailedWindow({ revalidate: true }); }}
+                      disabled={fetchingServerData}
+                      onClick={() => { void fetchServerData(); }}
                       className="ml-1 rounded bg-amber-800 px-2 py-0.5 text-xs text-white hover:bg-amber-700 font-medium"
                     >
                       Tải lại

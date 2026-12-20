@@ -14,7 +14,12 @@ export async function getDetailedScopedRecords(seasonId: string, recordIds: stri
       p_season_id: seasonId, p_record_ids: ids.slice(start, start + 100), p_planning: planning,
       p_expected_revision: start ? epoch + ':' + revision : null,
     });
-    if (error) throw error;
+    if (error) {
+      if (error.code === 'PT409' || error.code === '40001') {
+        throw new Error('Dữ liệu lịch mùa đã thay đổi trong khi mở chi tiết. Hãy đóng và mở lại màn hình chi tiết để tải dữ liệu mới nhất.');
+      }
+      throw error;
+    }
     epoch = data.epoch;
     revision = data.revision;
     for (const item of data.records) records.push(planning ? seasonalDraftToFlightRecord(item) : fromFlightRecordRows(item.record, item.counters, item.windows));

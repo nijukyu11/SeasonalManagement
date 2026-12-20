@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  classifySeasonalDraftRejection,
   isMissingRpcSignatureError,
   isStatementTimeoutError,
   shouldUseLegacyWorkspaceWindowRpc,
@@ -20,4 +21,16 @@ test('workspace window does not fall back when an RPC reaches statement timeout'
 
 test('generic network failures do not select a second workspace transport', () => {
   assert.equal(shouldUseLegacyWorkspaceWindowRpc(new TypeError('Failed to fetch')), false);
+});
+
+test('draft mutations distinguish rejection from ambiguous replies', () => {
+  assert.equal(classifySeasonalDraftRejection({ code: 'PT409' }), 'stale');
+  assert.equal(classifySeasonalDraftRejection({ code: '40001' }), 'stale');
+  assert.equal(classifySeasonalDraftRejection({ code: '23505' }), 'validation');
+  assert.equal(classifySeasonalDraftRejection({ code: '42501' }), 'permission');
+  assert.equal(classifySeasonalDraftRejection(new Error('Invalid schedule data')), 'validation');
+  assert.equal(classifySeasonalDraftRejection(new Error('apply seasonal draft changes V1: Draft revision changed')), 'stale');
+  assert.equal(classifySeasonalDraftRejection(new Error('Stale connection reset')), null);
+  assert.equal(classifySeasonalDraftRejection({ code: 'ETIMEDOUT', message: 'Gateway timeout' }), null);
+  assert.equal(classifySeasonalDraftRejection(new Error('Server returned an invalid draft mutation receipt.')), null);
 });

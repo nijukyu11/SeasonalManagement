@@ -70,6 +70,14 @@ export function resolveSeasonalDraftImportOperator(
   if (synchronous && synchronous.trim()) return synchronous.trim();
   return null;
 }
+
+export function seasonalDraftImportRejectionMessage(kind: 'stale' | 'validation' | 'permission'): string {
+  if (kind === 'permission') return 'Không có quyền nhập lịch mùa hoặc lô nhập không còn khả dụng. Hãy kiểm tra tài khoản và quyền truy cập.';
+  return kind === 'stale'
+    ? 'Bản nháp hoặc bản xem trước đã thay đổi/hết hạn. Hãy tải lại dữ liệu, rà soát tệp và tạo lượt nhập mới.'
+    : 'Máy chủ từ chối dữ liệu nhập. Hãy tải lại dữ liệu, rà soát nội dung tệp và tạo lượt nhập mới.';
+}
+
 export interface SeasonalDraftImportCounts {
   sourceRowCount: number;
   generatedOccurrenceCount: number;

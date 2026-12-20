@@ -63,8 +63,7 @@ import {
   setSeasonalDraftImportUploading,
   setSeasonalPublishActive,
 } from './seasonalMutationFences.ts';
-import { isTransportError } from './dailyImportChunkedUpload.ts';
-import { isStatementTimeoutError } from './supabaseErrorPolicy.ts';
+import { classifySeasonalDraftRejection } from './supabaseErrorPolicy.ts';
 import { getSynchronousOperatorUserId } from './seasonalRestoreJournal.ts';
 
 export interface RemoteActor {
@@ -966,11 +965,14 @@ export async function commitSeasonalDraftImportV1(
         return store.commitSeasonalDraftImportV1(input);
       },
     });
+    if (res?.status !== 'committed' || res.batchId !== input.batchId) {
+      throw new Error('Chưa nhận được xác nhận cho đúng lô nhập.');
+    }
     setSeasonalDraftImportUnknownCommit(operatorId, false);
     return res;
   } catch (error) {
-    if (isTransportError(error) || isStatementTimeoutError(error)) {
-      setSeasonalDraftImportUnknownCommit(operatorId, true);
+    if (isOperatorSessionEpochCurrent(options.operatorSessionEpoch)) {
+      setSeasonalDraftImportUnknownCommit(operatorId, !classifySeasonalDraftRejection(error));
     }
     throw error;
   } finally {

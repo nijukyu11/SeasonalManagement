@@ -36,7 +36,7 @@ export interface SeasonalExportSnapshotRows {
 export function isSeasonalExportSnapshotStaleError(error: unknown, planning: boolean): boolean {
   if (!error || typeof error !== 'object') return false;
   const rpcError = error as { code?: unknown; message?: unknown };
-  if (rpcError.code !== 'PT409' || typeof rpcError.message !== 'string') return false;
+  if ((rpcError.code !== 'PT409' && rpcError.code !== '40001') || typeof rpcError.message !== 'string') return false;
   return planning
     ? /^get seasonal draft export snapshot v1: draft snapshot changed\b/i.test(rpcError.message)
     : /^load strict seasonal export snapshot: stale seasonal export snapshot:/i.test(rpcError.message);

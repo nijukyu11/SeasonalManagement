@@ -7,6 +7,7 @@ import {
   getSeasonalPublishedExportSnapshotV1,
   restoreSeasonalPublishedDraftV1,
 } from '@/lib/remoteStore';
+import { classifySeasonalDraftRejection } from '@/lib/supabaseErrorPolicy';
 import { seasonalDraftExportSnapshotToFlightRecords } from '@/lib/seasonalPlanningSaveManager';
 import { buildCanonicalSeasonalRows, exportCanonicalSeasonalRowsToExcel } from '@/lib/canonicalSeasonalRows';
 import { validateFlightLegsForSeasonalExport } from '@/lib/exporter';
@@ -46,19 +47,6 @@ interface SeasonalVersionHistoryModalProps {
   onBeginRestore?: () => Promise<boolean> | boolean;
   onFinishRestore?: () => void;
   onDraftRestored: (receipt?: SeasonalDraftRestoreResult) => Promise<void> | void;
-}
-
-function isDeterministicDraftConflictError(err: unknown): boolean {
-  if (!err) return false;
-  const errorObj = err as { code?: string; message?: string; details?: string };
-  const code = String(errorObj.code ?? '');
-  const message = String(errorObj.message ?? err);
-  return (
-    code === '40001' ||
-    message.includes('Draft snapshot changed') ||
-    message.includes('Draft snapshot required') ||
-    message.includes('Request ID reused with different payload')
-  );
 }
 
 export default function SeasonalVersionHistoryModal({
@@ -371,29 +359,31 @@ export default function SeasonalVersionHistoryModal({
       return;
     }
 
-    // Pre-flight check: validate operator and storage BEFORE acquiring parent lock!
-    if (!attempt || attempt.status !== 'committed') {
-      if (!attempt) {
-        if (!selectedVersion) return;
-        attempt = {
-          contractVersion: 1,
-          ownerUserId: currentOperatorId,
-          seasonId,
-          seasonCode,
-          versionId: selectedVersion.version_id,
-          versionTag: selectedVersion.version_tag,
-          requestId: crypto.randomUUID(),
-          expectedRevision: String(currentDraftRevision ?? '0'),
-          expectedEpoch: currentDraftEpoch || '00000000-0000-0000-0000-000000000000',
-          startedAt: Date.now(),
-          status: 'executing',
-        };
-        try {
-          persistSeasonalRestoreAttempt(undefined, attempt);
-        } catch (storageErr) {
-          setRestoreError(storageErr instanceof Error ? storageErr.message : String(storageErr));
-          return;
-        }
+    if (!attempt) {
+      if (!selectedVersion || isRestricted) return;
+      if (onBeginRestore && !await onBeginRestore()) {
+        setRestoreError('Không thể khôi phục khi có thao tác khác đang chạy hoặc bản nháp đang lưu.');
+        return;
+      }
+      attempt = {
+        contractVersion: 1,
+        ownerUserId: currentOperatorId,
+        seasonId,
+        seasonCode,
+        versionId: selectedVersion.version_id,
+        versionTag: selectedVersion.version_tag,
+        requestId: crypto.randomUUID(),
+        expectedRevision: String(currentDraftRevision ?? '0'),
+        expectedEpoch: currentDraftEpoch || '00000000-0000-0000-0000-000000000000',
+        startedAt: Date.now(),
+        status: 'executing',
+      };
+      try {
+        persistSeasonalRestoreAttempt(undefined, attempt);
+      } catch (storageErr) {
+        onFinishRestore?.();
+        setRestoreError(storageErr instanceof Error ? storageErr.message : String(storageErr));
+        return;
       }
     }
     // Case A: RPC already committed on server previously; this is a draft reload retry only!
@@ -449,7 +439,7 @@ export default function SeasonalVersionHistoryModal({
       setPendingRestore(null);
       return;
     }
-    if (onBeginRestore) {
+    if (pendingRestore && onBeginRestore) {
       const allowed = await onBeginRestore();
       if (!allowed) {
         setRestoreError('Không thể thực hiện khôi phục vì có thao tác khác đang chạy hoặc bản nháp đang lưu.');
@@ -537,45 +527,16 @@ export default function SeasonalVersionHistoryModal({
       if (generation !== restoreGeneration.current) return;
 
       const message = err instanceof Error ? err.message : String(err);
-      const isDeterministicConflict = isDeterministicDraftConflictError(err);
-
-      if (isDeterministicConflict) {
-        // Stale conflict: reload authoritative draft
-        try {
-          if (onDraftRestored) {
-            await onDraftRestored();
-          }
-          if (generation !== restoreGeneration.current) return;
-          // Authoritative reload succeeded! Now we can clear journal and release guard:
-          clearSeasonalRestoreAttempt(undefined, seasonId, attempt.requestId, { ownerUserId: attempt.ownerUserId });
-          setSeasonalRestoreExecuting(false);
-          setPendingRestore(null);
-          if (onFinishRestore) onFinishRestore();
-          setRestoreError(
-            `Yêu cầu khôi phục bị từ chối do bản nháp đã thay đổi trên máy chủ (${message}). Đã đồng bộ lại bản nháp mới nhất từ máy chủ.`,
-          );
-        } catch (reloadErr) {
-          // Authoritative reload FAILED: RETAIN guard and journal!
-          try {
-            markSeasonalRestoreAttemptStatus(
-              undefined,
-              seasonId,
-              attempt.requestId,
-              'unresolved',
-              `Xung đột bản nháp nhưng nạp lại thất bại: ${reloadErr instanceof Error ? reloadErr.message : String(reloadErr)}`,
-              { ownerUserId: attempt.ownerUserId },
-            );
-          } catch {
-            // ignore storage error
-          }
-          setSeasonalRestoreExecuting(false);
-          setPendingRestore({ ...attempt, status: 'unresolved' });
-          setRestoreError(
-            `Yêu cầu bị từ chối do xung đột bản nháp, và việc đồng bộ lại bản nháp thất bại: ${
-              reloadErr instanceof Error ? reloadErr.message : String(reloadErr)
-            }. Vui lòng thử lại.`,
-          );
-        }
+      const rejection = classifySeasonalDraftRejection(err);
+      if (rejection || /Draft snapshot required|Request ID reused with different payload/i.test(message)) {
+        clearSeasonalRestoreAttempt(undefined, seasonId, attempt.requestId, { ownerUserId: attempt.ownerUserId });
+        setSeasonalRestoreExecuting(false);
+        setPendingRestore(null);
+        if (onFinishRestore) onFinishRestore();
+        setConfirmingRestore(false);
+        setRestoreError(rejection === 'permission'
+          ? 'Không có quyền khôi phục phiên bản này. Hãy kiểm tra quyền truy cập.'
+          : 'Máy chủ đã từ chối yêu cầu khôi phục. Đóng lịch sử, tải lại bản nháp và kiểm tra trước khi khôi phục lại.');
       } else {
         // Network / unknown transport failure: retain attempt as unresolved for retry
         try {
@@ -588,7 +549,7 @@ export default function SeasonalVersionHistoryModal({
         setSeasonalRestoreExecuting(false);
         setPendingRestore({ ...attempt, status: 'unresolved', error: message });
         setRestoreError(
-          `Chưa nhận được kết quả xác nhận từ máy chủ (${message}). Yêu cầu đã được lưu an toàn. Vui lòng bấm "Thử lại Khôi phục" để nhận kết quả xác nhận.`,
+          'Chưa nhận được xác nhận từ máy chủ. Chọn “Thử lại Khôi phục” để kiểm tra cùng yêu cầu.',
         );
       }
     } finally {
@@ -834,7 +795,7 @@ export default function SeasonalVersionHistoryModal({
                     <button
                       type="button"
                       onClick={() => setConfirmingRestore(true)}
-                      disabled={isRestoring || isRestricted || readOnly}
+                      disabled={isRestoring || (isRestricted && !pendingRestore) || readOnly}
                       title={
                         isRestricted || readOnly
                           ? restrictedReason || 'Không thể khôi phục trong trạng thái hiện tại'
@@ -1204,6 +1165,8 @@ export default function SeasonalVersionHistoryModal({
                   )}
                   {isRestoring
                     ? 'Đang khôi phục...'
+                    : isRestoreCommitted
+                    ? 'Đồng bộ lại Bản nháp'
                     : pendingRestore && pendingRestore.status === 'unresolved'
                     ? 'Thử lại Khôi phục'
                     : 'Đồng ý Khôi phục'}
