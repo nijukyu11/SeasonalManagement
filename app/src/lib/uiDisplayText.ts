@@ -527,6 +527,18 @@ export function formatUiRecord(value: unknown): string {
  * interpolated variables (Row numbers, flight dates, flight numbers, airline codes).
  */
 function translateBusinessDiagnostic(rawMessage: string): string | null {
+  if (/Seasonal import recovery version does not match the staged request/i.test(rawMessage)) {
+    return 'Phiên bản nhập lịch mùa không còn khớp. Hãy tải lại lịch và kiểm tra lô nhập trước khi tiếp tục.';
+  }
+  if (/Canonical (?:manual )?leg .+ (?:is stale or belongs to another source|is deleted, superseded, or unavailable|changed before delete was finalized)/i.test(rawMessage)) {
+    return 'Chuyến bay đã thay đổi hoặc không còn trong lịch. Hãy tải lại lịch trước khi chỉnh sửa.';
+  }
+  if (/Operational (?:snapshot changed|field preimage changed:)/i.test(rawMessage)) {
+    return 'Lịch vận hành đã thay đổi. Yêu cầu chưa được lưu. Hãy tải lại lịch và thực hiện lại thay đổi.';
+  }
+  if (/^(?:apply operational [^:]+|create operational [^:]+): (?:Lịch vận hành|Thông tin chuyến bay) đã thay đổi\./i.test(rawMessage)) {
+    return rawMessage.slice(rawMessage.indexOf(': ') + 2);
+  }
   const resolvedDuplicate = /^Rows (.+?) generate duplicate occurrence (.+?); kept (row .+|no row)\.$/i.exec(rawMessage);
   if (resolvedDuplicate) {
     const kept = /^row (.+)$/i.exec(resolvedDuplicate[3]);

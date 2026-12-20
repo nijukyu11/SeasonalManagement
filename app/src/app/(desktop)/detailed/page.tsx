@@ -561,16 +561,22 @@ function DetailedScheduleContent() {
     }
   }, [canonicalReloadError, draftSaveState, season, setDraftSaveState, syncCanonicalDraftAfterCommit]);
 
-  const refreshDetailedWindow = useCallback(async (options: { preserveSelection?: boolean; revalidate?: boolean } = {}) => {
+  const refreshDetailedWindow = useCallback(async (options: {
+    preserveSelection?: boolean;
+    revalidate?: boolean;
+    isStale?: () => boolean;
+  } = {}) => {
     if (!season?.id || hasDraftChanges) return null;
     const scope = readDetailedRowScope(detailedScopeToken);
     if (!scope || scope.seasonId !== season.id) return null;
     const startGeneration = localEditGenerationRef.current;
     const startDraftRevision = latestDraftStateRef.current.revision;
-    const scoped = await getDetailedScopedRecords(season.id, scope.recordIds, isSeasonalPlanningV1Enabled());
+    const recordIds = scope.recordIds;
+    const scoped = await getDetailedScopedRecords(season.id, recordIds, isSeasonalPlanningV1Enabled());
     if (
+      options.isStale?.() ||
       readDetailedRowScope(detailedScopeToken) !== scope ||
-      season.id !== scope.seasonId ||
+      scope.recordIds !== recordIds ||
       localEditGenerationRef.current !== startGeneration ||
       latestDraftStateRef.current.revision !== startDraftRevision ||
       latestDraftStateRef.current.hasDraftChanges
@@ -1625,11 +1631,26 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
 
   const fetchServerData = useCallback(async () => {
     if (!season || fetchingServerData || syncInProgress || hasDraftChanges) return;
+    const requestId = ++fetchServerDataRequestRef.current;
+    const requestedSeasonId = season.id;
+    const requestedWindowKey = currentDetailedWindowKey;
+    const isStale = () => (
+      requestId !== fetchServerDataRequestRef.current
+      || latestRouteWindowRef.current.seasonId !== requestedSeasonId
+      || latestRouteWindowRef.current.windowKey !== requestedWindowKey
+      || !readDetailedRowScope(detailedScopeToken)
+    );
     setFetchingServerData(true);
-    try { await refreshDetailedWindow({ preserveSelection: true }); }
-    catch (err) { void showAlert({ title: 'Tải lại thất bại', message: formatUiError(err), tone: 'error' }); }
-    finally { setFetchingServerData(false); }
-  }, [season, fetchingServerData, syncInProgress, hasDraftChanges, refreshDetailedWindow, showAlert]);
+    try {
+      await refreshDetailedWindow({ preserveSelection: true, isStale });
+    } catch (err) {
+      if (!isStale()) {
+        void showAlert({ title: 'Tải lại thất bại', message: formatUiError(err), tone: 'error' });
+      }
+    } finally {
+      if (requestId === fetchServerDataRequestRef.current) setFetchingServerData(false);
+    }
+  }, [currentDetailedWindowKey, detailedScopeToken, fetchingServerData, hasDraftChanges, refreshDetailedWindow, season, showAlert, syncInProgress]);
 
   const handleSeasonalNavigation = () => {
     if (isSeasonalPlanningV1Enabled() && (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError))) {
