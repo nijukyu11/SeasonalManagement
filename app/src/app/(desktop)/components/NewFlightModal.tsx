@@ -168,7 +168,8 @@ function NewFlightModalContent({
         </div>
 
         {/* Body */}
-        <fieldset disabled={submitting} className="p-6 overflow-y-auto flex-1 flex flex-col gap-5">
+        <div className="min-h-0 overflow-y-auto overscroll-contain">
+          <fieldset disabled={submitting} className="p-6 flex flex-col gap-5">
 
           {/* Flight Type */}
           <div>
@@ -318,7 +319,8 @@ function NewFlightModalContent({
             </div>
           )}
 
-        </fieldset>
+          </fieldset>
+        </div>
         {submitError && <p role="alert" className="px-6 py-2 text-sm text-error">{submitError}</p>}
 
         {/* Footer */}
