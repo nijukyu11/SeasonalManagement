@@ -112,6 +112,13 @@ mất khi Replace; bỏ chặn sẽ để file và dòng Add Flight cùng tồn 
 - Row bị import xoá (`daily_replacement`, `daily_authority`, `removed_from_source`), row đã supersede hoặc nằm trong replacement scope reset sẽ không được hồi sinh bởi op — muốn cho bay lại phải dùng flow repair/import tương ứng.
 - Kiểm tra sức khoẻ read-only: `select count(*) from public.season_flight_records r join public.season_modifications m on m.season_id=r.season_id and m.leg_id=r.record_id and m.action='deleted' where public.is_canonical_flight_leg_active_v1(r.status,r.action);` phải trả `0`.
 
+### Sửa đồng thời trên Daily, Gate và Check-in
+
+- Hai máy có thể sửa cùng chuyến. Các trường độc lập được giữ lại; nếu cùng sửa một trường, lần lưu hợp lệ sau cùng trên máy chủ có hiệu lực. Thời gian trên máy cá nhân không quyết định thứ tự.
+- Khi nhận thông báo thay đổi chuyến đang thao tác, chọn **Xem lịch sử** để đối chiếu các lần sửa gần nhất. Kiểm tra lại phân bổ trước khi sửa tiếp.
+- Nếu mất kết nối, dùng **Thử lại** để xác minh yêu cầu cũ. Nếu dữ liệu liên quan đã thay đổi và yêu cầu chưa được lưu, xem lại dữ liệu hiện tại rồi thực hiện thao tác mới nếu vẫn muốn thay thế. Hoàn tác không tự ghi đè chỉnh sửa sau đó của người khác.
+- Import, Publish, hủy/xóa và ghép chuyến vẫn có bước kiểm tra riêng. Nếu bản xem trước hết hiệu lực, tạo lại và kiểm tra trước khi xác nhận.
+
 ## 9. Seasonal Publish: preview bị hủy do timeout
 
 **Dấu hiệu:** Publish/preview mùa báo `canceling statement due to statement timeout`. PostgREST áp `statement_timeout` của chính hàm (`preview_seasonal_publish_v1` 30s, `commit_seasonal_publish_v1` 45s, `apply_seasonal_draft_changes_v1` 15s), thay cho giá trị 8s của role `authenticated`.
