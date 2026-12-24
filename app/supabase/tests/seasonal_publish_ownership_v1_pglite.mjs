@@ -72,6 +72,19 @@ try {
       {source_type:'operational_manual',linked_leg_id:null,turnaround_id:null});
     await db.exec('rollback');
   }
+  // A preview cannot silently overwrite an allocation changed after it was reviewed.
+  await db.exec('begin');
+  await asWriter();
+  const beforeEdit = await preview();
+  await first('select public.apply_operational_edits_v1($1,0,$2,false,false)', [randomUUID(),
+    JSON.stringify([{legId:manual,expected:{gate:9},patch:{gate:8}}])]);
+  await db.exec('savepoint changed');
+  await assert.rejects(() => publish(beforeEdit,true), {code:'PT409'});
+  await db.exec('rollback to changed');
+  assert.equal((await publish(await preview(),true)).status,'committed');
+  await asAdmin();
+  assert.equal((await first('select gate from public.operational_flight_legs where leg_id=$1',[manual])).gate,8);
+  await db.exec('rollback');
   await asWriter();
   const p = await preview();
   assert.deepEqual(p.preview.adoptionConflicts,[]);

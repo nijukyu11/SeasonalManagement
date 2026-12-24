@@ -108,6 +108,16 @@ export interface OperationalLegChangeInput {
   legId: string;
   patch: Record<string, unknown>;
   expected: Record<string, unknown>;
+  counterIntent?: 'delta' | 'replace';
+  undoOf?: string;
+}
+
+export interface OperationalEditRequest {
+  requestId: string;
+  expectedRevision: string;
+  changes: OperationalLegChangeInput[];
+  schedule: boolean;
+  retry: boolean;
 }
 
 export interface OperationalMutationEvent {
@@ -121,6 +131,7 @@ export interface OperationalMutationReceipt {
   requestId: string;
   revision: string;
   events?: OperationalMutationEvent[];
+  undoChanges?: OperationalLegChangeInput[];
   appliedCount?: number;
   message?: string;
   createdLegIds?: string[];
@@ -918,16 +929,17 @@ export function extractOperationalDatesFromChangeEvent(payload: {
   return Array.from(dates);
 }
 
+interface OperationalRealtimeChannel {
+  on(
+    type: 'postgres_changes',
+    filter: { event: string; schema: string; table: string },
+    callback: (payload: { new?: Record<string, unknown>; old?: Record<string, unknown> }) => void,
+  ): this;
+  subscribe(callback?: (status: string) => void): unknown;
+}
+
 export interface OperationalRealtimeClient {
-  channel(name: string): {
-    on(
-      type: 'postgres_changes',
-      filter: { event: string; schema: string; table: string },
-      callback: (payload: { new?: Record<string, unknown>; old?: Record<string, unknown> }) => void,
-    ): {
-      subscribe(callback?: (status: string) => void): unknown;
-    };
-  };
+  channel(name: string): OperationalRealtimeChannel;
   removeChannel(channel: unknown): unknown;
 }
 
@@ -960,6 +972,10 @@ export function subscribeToOperationalChanges(
         }
       },
     )
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'operational_settings' }, () => {
+      // Settings are global. Apply the same edit/drag deferral as a reconnect.
+      options.onReconnect?.();
+    })
     .subscribe((status: string) => {
       options.onStatus?.(status);
       if (status === 'SUBSCRIBED') {

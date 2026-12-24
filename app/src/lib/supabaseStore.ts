@@ -22,7 +22,7 @@ import type {
 } from './seasonalDraftImportContract';
 import type {
   OperationalWindowResult,
-  OperationalLegChangeInput,
+  OperationalEditRequest,
   OperationalMutationReceipt,
   DailyImportStagePayloadV2,
   DailyImportStageResultV2,
@@ -781,7 +781,6 @@ async function replaceTableRows(table: string, rows: JsonRecord[], onConflict: s
 
 async function writeOperationalSettingsRelational(settings: OperationalSettings, options?: OperatorSessionCheckpointOptions): Promise<void> {
   const normalized = validateOperationalSettings(settings);
-  await upsertOperationalSettingsRowWithDashboardAlertFallback(normalized, options);
   await clearTableRows('operational_aircraft_group_types', 'group_id', options);
   // Layout members reference layout groups; both are rewritten in full so removed groups do not linger.
   await clearTableRows('operational_checkin_layout_members', 'layout_id', options);
@@ -810,6 +809,8 @@ async function writeOperationalSettingsRelational(settings: OperationalSettings,
   await upsertTableRows('operational_checkin_counter_lock_members', toCheckInCounterLockMemberRows(normalized), 'lock_id,counter_id', options);
   await upsertTableRows('operational_gate_group_members', toGateGroupMemberRows(normalized), 'group_id,gate_id', options);
   await upsertTableRows('operational_gate_lock_members', toGateLockMemberRows(normalized), 'lock_id,gate_id', options);
+  // Publish the settings row last: subscribers reload all of the relational catalogs on this event.
+  await upsertOperationalSettingsRowWithDashboardAlertFallback(normalized, options);
 }
 
 async function readFlightRecordCounters(recordIds?: string[], options: RemoteRequestOptions = {}): Promise<FlightRecordCounterRelationalRow[]> {
@@ -1899,29 +1900,15 @@ export const supabaseStore: RemoteStore = {
     return assertOk(response, 'get operational schedule allocation window V1') as OperationalWindowResult;
   },
 
-  async applyOperationalResourceChangesV1(input: {
-    requestId: string;
-    expectedRevision: string | number;
-    changes: OperationalLegChangeInput[];
-  }): Promise<OperationalMutationReceipt> {
-    const response = await client().rpc('apply_operational_resource_changes_v1', {
+  async applyOperationalEditsV1(input: OperationalEditRequest): Promise<OperationalMutationReceipt> {
+    const response = await client().rpc('apply_operational_edits_v1', {
       p_request_id: input.requestId,
-      p_expected_revision: Number(input.expectedRevision),
+      p_expected_revision: input.expectedRevision,
       p_changes: input.changes,
+      p_schedule: input.schedule,
+      p_retry: input.retry,
     });
-    return assertOk(response, 'apply operational resource changes V1') as OperationalMutationReceipt;
-  },
-  async applyOperationalFlightScheduleChangesV1(input: {
-    requestId: string;
-    expectedRevision: string | number;
-    changes: OperationalLegChangeInput[];
-  }): Promise<OperationalMutationReceipt> {
-    const response = await client().rpc('apply_operational_flight_schedule_changes_v1', {
-      p_request_id: input.requestId,
-      p_expected_revision: Number(input.expectedRevision),
-      p_changes: input.changes,
-    });
-    return assertOk(response, 'apply operational flight schedule changes V1') as OperationalMutationReceipt;
+    return assertOk(response, 'Cập nhật lịch vận hành') as OperationalMutationReceipt;
   },
 
   async createOperationalFlightLegsV1(input: {

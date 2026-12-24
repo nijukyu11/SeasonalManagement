@@ -10,8 +10,7 @@ import {
 } from './operationalScheduleContract';
 import {
   getOperationalScheduleAllocationWindowV1,
-  applyOperationalResourceChangesV1,
-  applyOperationalFlightScheduleChangesV1,
+  applyOperationalEditsV1,
   createOperationalFlightLegsV1,
 } from './remoteStore';
 import { registerOperatorSessionCacheClearer } from './operatorSessionCacheRegistry';
@@ -432,6 +431,7 @@ export const useOperationalScheduleStore = create<OperationalScheduleWindowState
       expectedRevision = options?.expectedRevision ?? state.snapshot.revision;
     }
 
+    const recovering = unresolvedAttempt !== null;
     setPendingOperationalMutation({
       kind,
       requestId,
@@ -441,22 +441,13 @@ export const useOperationalScheduleStore = create<OperationalScheduleWindowState
 
     set({ mutating: true, error: null });
 
-    const executeCall = () =>
-      hasScheduleField
-        ? applyOperationalFlightScheduleChangesV1({
-            requestId,
-            expectedRevision,
-            changes,
-          })
-        : applyOperationalResourceChangesV1({
-            requestId,
-            expectedRevision,
-            changes,
-          });
+    const executeCall = (retry: boolean) => applyOperationalEditsV1({
+      requestId, expectedRevision, changes, schedule: hasScheduleField, retry,
+    });
 
     let receipt: OperationalMutationReceipt;
     try {
-      receipt = await executeCall();
+      receipt = await executeCall(recovering);
     } catch (firstErr) {
       if (isAuthoritativeSqlRejection(firstErr)) {
         clearPendingOperationalMutation(requestId);
@@ -465,9 +456,9 @@ export const useOperationalScheduleStore = create<OperationalScheduleWindowState
         throw firstErr;
       }
 
-      // Retry exact original args once on transport/unknown error before returning failure
+      // Preserve request identity, but never rebase an unacknowledged edit as a new action.
       try {
-        receipt = await executeCall();
+        receipt = await executeCall(true);
       } catch (retryErr) {
         if (isAuthoritativeSqlRejection(retryErr)) {
           clearPendingOperationalMutation(requestId);
@@ -479,7 +470,10 @@ export const useOperationalScheduleStore = create<OperationalScheduleWindowState
     }
 
     clearPendingOperationalMutation(requestId);
-    set({ snapshot: { revision: receipt.revision, token: '' } });
+    // A replayed receipt can predate changes already visible on this machine.
+    if (BigInt(receipt.revision) > BigInt(get().snapshot.revision)) {
+      set({ snapshot: { revision: receipt.revision, token: '' } });
+    }
     let refreshError: string | null = null;
     try {
       await get().loadWindow({ force: true });
@@ -649,6 +643,23 @@ export const useOperationalScheduleStore = create<OperationalScheduleWindowState
     });
   },
 }));
+
+// A realtime refresh can read another tab's journal before that tab receives its ACK.
+if (typeof window !== 'undefined') {
+  window.addEventListener?.('storage', (event) => {
+    const pending = unresolvedAttempt;
+    if (!pending?.ownerUserId || event.newValue !== null || !event.oldValue) return;
+    if (event.key !== getOperationalPendingMutationStorageKey(pending.ownerUserId)) return;
+    if (useOperationalScheduleStore.getState().mutating) return;
+    try {
+      if (JSON.parse(event.oldValue)?.requestId !== pending.requestId) return;
+    } catch {
+      return;
+    }
+    unresolvedAttempt = readStoredUnresolvedMutationAttempt();
+    useOperationalScheduleStore.setState({ unresolvedAttempt });
+  });
+}
 
 registerOperatorSessionCacheClearer('operational-schedule', () => useOperationalScheduleStore.getState().reset());
 registerOperationalScheduleCloseReader(() => {

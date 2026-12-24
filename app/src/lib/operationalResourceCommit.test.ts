@@ -31,6 +31,7 @@ writeFileSync(
   path.join(tempDir, 'remoteStore.js'),
   'module.exports = new Proxy({}, { get: (_target, prop) => globalThis.__operationalRecoveryRpc?.[prop] });\n'
 );
+writeFileSync(path.join(tempDir, 'nativeClosePolicy.js'), 'exports.registerOperationalScheduleCloseReader = () => () => {};\n');
 
 const loadAdapter = () => {
   for (const name of [...moduleNames, 'remoteStore']) {
@@ -97,7 +98,7 @@ test('commitOperationalResourceBatch: transport error triggers bounded retry (at
   const calls: unknown[] = [];
 
   (globalThis as Record<string, unknown>).__operationalRecoveryRpc = {
-    applyOperationalResourceChangesV1: async (input: unknown) => {
+    applyOperationalEditsV1: async (input: unknown) => {
       callCount += 1;
       calls.push(structuredClone(input));
       throw new TypeError('Failed to fetch: network disconnected');
@@ -123,6 +124,7 @@ test('commitOperationalResourceBatch: transport error triggers bounded retry (at
 
   // Verification 1: Exactly 2 calls (initial + 1 automatic retry), NO while(true) loop!
   assert.equal(callCount, 2, 'Must perform at most 1 automatic retry on transport failure (2 calls total)');
+  assert.deepEqual(calls, [false, true].map((retry) => ({ requestId, expectedRevision, changes, schedule: false, retry })));
 
   // Verification 2: Active mutating is released
   const state = adapter.useOperationalScheduleStore.getState();
@@ -137,7 +139,7 @@ test('commitOperationalResourceBatch: transport error triggers bounded retry (at
 
 test('commitOperationalResourceBatch: rejects overlapping writes while unresolvedAttempt exists', async () => {
   (globalThis as Record<string, unknown>).__operationalRecoveryRpc = {
-    applyOperationalResourceChangesV1: async () => {
+    applyOperationalEditsV1: async () => {
       throw new Error('Connection refused');
     },
   };
@@ -170,7 +172,7 @@ test('retryPendingMutation: recovers unconfirmed write with identical requestId'
   let succeedOnRetry = false;
 
   (globalThis as Record<string, unknown>).__operationalRecoveryRpc = {
-    applyOperationalResourceChangesV1: async () => {
+    applyOperationalEditsV1: async () => {
       callCount += 1;
       if (!succeedOnRetry) {
         throw new Error('Network timeout');
@@ -226,7 +228,7 @@ test('commitOperationalResourceBatch: SQL authoritative rejection clears journal
   });
 
   (globalThis as Record<string, unknown>).__operationalRecoveryRpc = {
-    applyOperationalResourceChangesV1: async () => {
+    applyOperationalEditsV1: async () => {
       callCount += 1;
       throw sqlError;
     },
@@ -254,4 +256,27 @@ test('commitOperationalResourceBatch: SQL authoritative rejection clears journal
   assert.equal(callCount, 1, 'Authoritative SQL rejection must not retry');
   assert.equal(adapter.useOperationalScheduleStore.getState().unresolvedAttempt, null, 'Journal must be cleared on SQL rejection');
   assert.equal(adapter.useOperationalScheduleStore.getState().mutating, false, 'Mutating must be released');
+});
+
+test('late window response cannot replace a newer allocation; unrelated days do not reload', async () => {
+  const first = Promise.withResolvers<unknown>();
+  const page = (revision: string, gate: number) => ({
+    status: 'ok', snapshot: { revision, token: revision },
+    legs: [{ leg_id: 'flight', scheduled_date: '2030-03-31', operational_date: '2030-03-31',
+      scheduled_time: '12:00:00', airline: 'VN', flight_number: 'VN900', side: 'DEP', gate }],
+  });
+  let calls = 0;
+  (globalThis as Record<string, unknown>).__operationalRecoveryRpc = {
+    getOperationalScheduleAllocationWindowV1: () => ++calls === 1 ? first.promise : Promise.resolve(page('12', 8)),
+  };
+  const store = setupTestEnvironment().useOperationalScheduleStore;
+  store.setState({ startDate: '2030-03-31', endDate: '2030-03-31' });
+  store.getState().invalidateDates(['2030-04-01']);
+  assert.equal(calls, 0);
+  const late = store.getState().loadWindow();
+  await store.getState().loadWindow({ force: true });
+  first.resolve(page('11', 5));
+  await late;
+  assert.equal(store.getState().snapshot.revision, '12');
+  assert.equal(store.getState().records[0].gate, 8);
 });

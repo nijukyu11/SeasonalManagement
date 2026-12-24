@@ -68,11 +68,11 @@ try {
         getOperationalScheduleAllocationWindowV1: async ({ startDate, endDate }) => (
           await ctx.db.query(`select public.get_operational_schedule_allocation_window_v1($1::date,$2::date) as r`, [startDate, endDate])
         ).rows[0].r,
-        applyOperationalResourceChangesV1: async (args) => {
+        applyOperationalEditsV1: async (args) => {
           calls.push(structuredClone(args));
           const receipt = (await ctx.db.query(`
-            select public.apply_operational_resource_changes_v1($1::uuid,$2::bigint,$3::jsonb) as r
-          `, [args.requestId, args.expectedRevision, JSON.stringify(args.changes)])).rows[0].r;
+            select public.apply_operational_edits_v1($1::uuid,$2::bigint,$3::jsonb,$4,$5) as r
+          `, [args.requestId, args.expectedRevision, JSON.stringify(args.changes), args.schedule, args.retry])).rows[0].r;
           // The actual SQL commit succeeded; lose the response, including the automatic retry ACK.
           if (loseAck) throw new Error('Committed response lost');
           if (ackGate) {
@@ -134,7 +134,7 @@ try {
       assert.equal(recovered.receipt.status, 'committed');
       assert.equal(recovered.receipt.revision, committedRevision);
       assert.equal(calls.length, 3);
-      for (const args of calls) assert.deepEqual(args, { requestId, expectedRevision: originalRevision, changes });
+      assert.deepEqual(calls, [false, true, true].map(retry => ({ requestId, expectedRevision: originalRevision, changes, schedule: false, retry })));
       assert.equal(adapter.getPendingOperationalMutation(), null);
       assert.equal(adapter.useOperationalScheduleStore.getState().mutating, false);
       // A new request at that same old revision has no receipt. It must terminate, not replay.

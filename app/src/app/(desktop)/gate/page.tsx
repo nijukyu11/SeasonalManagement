@@ -52,10 +52,12 @@ import {
   isOperationalScheduleV1Enabled,
   loadFullOperationalScheduleWindow,
   shiftVietnamIsoDate,
+  shouldInvalidateOperationalWindow,
   subscribeToOperationalChanges,
   type OperationalWindowSnapshot,
   type OperationalMutationReceipt,
 } from '@/lib/operationalScheduleContract';
+import { useOperationalChangeNotice } from '@/lib/useOperationalChangeNotice';
 import {
   useOperationalScheduleStore,
   isRecentOperationalMutationRequestId,
@@ -477,6 +479,7 @@ function GateAllocationContent() {
   const searchParams = useCachedRouteSearchParams();
   const isRouteActive = useCachedRouteActivity();
   const { dialogNode, showAlert } = useAppDialog();
+  const { noticeNode, notifyChange } = useOperationalChangeNotice();
   const { notifyExportCompleted } = useExportNotifications();
   const targetSeasonId = searchParams.get('season');
   const requestedRange = readDailyDateRangeQuery(searchParams);
@@ -512,6 +515,7 @@ function GateAllocationContent() {
   const [poolDropActive, setPoolDropActive] = useState(false);
   const [pointerDragState, setPointerDragState] = useState<GatePointerDragState | null>(null);
   const pointerDragStateRef = useRef<GatePointerDragState | null>(null);
+  const recentGateLegIdsRef = useRef(new Set<string>());
   const [isGanttFullscreen, setIsGanttFullscreen] = useState(false);
   const [timelinePixelsPerMinute, setTimelinePixelsPerMinute] = useSessionState(
     'gate:timelinePixelsPerMinute',
@@ -548,6 +552,7 @@ function GateAllocationContent() {
     operationalMutatingRef.current = value;
     setOperationalMutatingState(value);
   }, []);
+  const [undoChanges, setUndoChanges] = useState<OperationalMutationReceipt['undoChanges']>(undefined);
   const pendingRevalidateOnSettleRef = useRef(false);
   const operationalRequestIdRef = useRef(0);
   useEffect(() => {
@@ -905,16 +910,25 @@ function GateAllocationContent() {
     if (!isOperationalScheduleV1Enabled() || !isRouteActive) return;
     const client = getSupabaseClient();
     const sub = subscribeToOperationalChanges(client, {
-      onDateInvalidated: (_dates, event) => {
-        const requestId = event && typeof event === 'object' && typeof event.request_id === 'string'
+      onDateInvalidated: (dates, event) => {
+        const requestId = event && typeof event.request_id === 'string'
           ? event.request_id
           : undefined;
-        if (requestId && isRecentOperationalMutationRequestId(requestId)) {
-          return;
+        if (requestId && isRecentOperationalMutationRequestId(requestId)) return;
+        const startDate = currentRangeRef.current.fromDateTime.slice(0, 10);
+        const endDate = currentRangeRef.current.toDateTime.slice(0, 10);
+        if (!shouldInvalidateOperationalWindow(dates, { startDate, endDate })) return;
+        const eventLegId = typeof event?.target_id === 'string' ? event.target_id : null;
+        if (eventLegId && (recentGateLegIdsRef.current.has(eventLegId) || pointerDragStateRef.current?.recordId === eventLegId)) {
+          notifyChange(event);
         }
-        // The mutation revision is global: a write on any date, visible or not, stales the snapshot token.
         const storeState = useOperationalScheduleStore.getState();
-        if (operationalMutatingRef.current || storeState.mutating || storeState.importing) {
+        if (
+          operationalMutatingRef.current ||
+          storeState.mutating ||
+          storeState.importing ||
+          pointerDragStateRef.current
+        ) {
           pendingRevalidateOnSettleRef.current = true;
           return;
         }
@@ -924,7 +938,7 @@ function GateAllocationContent() {
       },
       onReconnect: () => {
         const storeState = useOperationalScheduleStore.getState();
-        if (operationalMutatingRef.current || storeState.mutating || storeState.importing) {
+        if (operationalMutatingRef.current || storeState.mutating || storeState.importing || pointerDragStateRef.current) {
           pendingRevalidateOnSettleRef.current = true;
           return;
         }
@@ -936,18 +950,18 @@ function GateAllocationContent() {
     return () => {
       sub.unsubscribe();
     };
-  }, [isRouteActive, refreshGateWindow]);
+  }, [isRouteActive, notifyChange, refreshGateWindow]);
 
   useEffect(() => {
     if (!isOperationalScheduleV1Enabled() || !isRouteActive) return;
-    if (operationalMutating || operationalStoreMutating) return;
+    if (operationalMutating || operationalStoreMutating || pointerDragState) return;
     if (pendingRevalidateOnSettleRef.current) {
       pendingRevalidateOnSettleRef.current = false;
       void refreshGateWindow({ revalidate: true }).catch((err) => {
         console.error('Error refreshing gate window after settle', err);
       });
     }
-  }, [isRouteActive, operationalMutating, operationalStoreMutating, refreshGateWindow]);
+  }, [isRouteActive, operationalMutating, operationalStoreMutating, pointerDragState, refreshGateWindow]);
 
   const allocationResult = useMemo(() => {
     if (!settings) return { view: null, error: null };
@@ -1428,15 +1442,7 @@ function GateAllocationContent() {
       const outcome = await useOperationalScheduleStore.getState().retryPendingMutation();
       if (outcome && 'receipt' in outcome && outcome.receipt) {
         if (outcome.receipt.status === 'committed') {
-          if (outcome.receipt.revision) {
-            operationalSnapshotRef.current = {
-              revision: outcome.receipt.revision,
-              token: '',
-            };
-            useOperationalScheduleStore.setState({
-              snapshot: { revision: outcome.receipt.revision, token: '' },
-            });
-          }
+          setUndoChanges(outcome.receipt.undoChanges ?? undefined);
         }
       }
       if (outcome && 'refreshError' in outcome && outcome.refreshError) {
@@ -1454,6 +1460,30 @@ function GateAllocationContent() {
       setOperationalMutating(false);
     }
   }, [clearOptimisticGateAllocationView, refreshGateWindow, setOperationalMutating, showAlert]);
+  const handleUndoGateChanges = useCallback(async () => {
+    if (!undoChanges?.length || operationalStoreMutating) return;
+    setOperationalMutating(true);
+    try {
+      const result = await commitOperationalResourceBatch({
+        changes: undoChanges,
+        expectedRevision: operationalSnapshotRef.current?.revision ?? '0',
+        requestId: crypto.randomUUID(),
+      });
+      if (result.receipt.status !== 'committed') {
+        throw new Error(result.receipt.message || `Thao tác ${result.receipt.status}`);
+      }
+      setUndoChanges(undefined);
+      if (result.refreshError) {
+        void showAlert({ title: 'Đã hoàn tác nhưng chưa tải lại được', message: formatUiError(result.refreshError), tone: 'warning' });
+      } else {
+        await refreshGateWindow({ revalidate: true });
+      }
+    } catch (err) {
+      void showAlert({ title: 'Hoàn tác thất bại', message: formatUiError(err), tone: 'error' });
+    } finally {
+      setOperationalMutating(false);
+    }
+  }, [operationalStoreMutating, refreshGateWindow, setOperationalMutating, showAlert, undoChanges]);
 
 
   const commitGateModificationBatch = useCallback(async (mods: FlightModification[], description: string) => {
@@ -1472,17 +1502,36 @@ function GateAllocationContent() {
         });
         return;
       }
-      const patches = mods
-        .map((mod) => {
-          const rec = recordById.get(mod.legId);
-          return rec ? buildOperationalLegPatchAndPreimage(rec, {
+      const patchEntries = mods.map((mod) => {
+        const record = recordById.get(mod.legId);
+        return {
+          missingRecord: !record,
+          patch: record ? buildOperationalLegPatchAndPreimage(record, {
             ...(mod.gate !== undefined ? { gate: mod.gate } : {}),
             ...(mod.stand !== undefined ? { stand: mod.stand } : {}),
-          }) : null;
-        })
-        .filter((p): p is NonNullable<typeof p> => p !== null);
+          }) : null,
+        };
+      });
+      if (patchEntries.some((entry) => !entry.patch)) {
+        const hasMissingRecord = patchEntries.some((entry) => entry.missingRecord);
+        void showAlert({
+          title: 'Không thể cập nhật phân bổ cửa',
+          message: hasMissingRecord
+            ? 'Một hoặc nhiều chuyến bay không còn trong dữ liệu hiện tại. Hãy kiểm tra lại sau khi tải lại lịch.'
+            : 'Không tìm thấy thay đổi cửa hợp lệ để lưu. Hãy kiểm tra lại sau khi tải lại lịch.',
+          tone: 'warning',
+        });
+        void refreshGateWindow({ revalidate: true }).catch((err) => {
+          console.error('Failed to refresh gate window after an invalid patch', err);
+        });
+        return;
+      }
+      const patches = patchEntries.map((entry) => entry.patch!);
 
-      if (patches.length === 0) return;
+      for (const patch of patches) recentGateLegIdsRef.current.add(patch.legId);
+      while (recentGateLegIdsRef.current.size > 30) {
+        recentGateLegIdsRef.current.delete(recentGateLegIdsRef.current.values().next().value!);
+      }
 
       const requestId = crypto.randomUUID();
       const expectedRevision = operationalSnapshotRef.current?.revision ?? '0';
@@ -1544,16 +1593,7 @@ function GateAllocationContent() {
           });
           return;
         }
-
-        if (receipt.revision) {
-          operationalSnapshotRef.current = {
-            revision: receipt.revision,
-            token: operationalSnapshotRef.current?.token ?? '',
-          };
-          useOperationalScheduleStore.setState({
-            snapshot: { revision: receipt.revision, token: '' },
-          });
-        }
+        setUndoChanges(receipt.undoChanges ?? undefined);
 
         if (result.refreshError) {
           void showAlert({
@@ -2167,6 +2207,16 @@ function GateAllocationContent() {
                 />
               </>
             )}
+            {undoChanges?.length ? (
+              <button
+                type="button"
+                onClick={() => void handleUndoGateChanges()}
+                disabled={operationalStoreMutating}
+                className="rounded border border-outline-variant px-3 py-1.5 text-xs font-semibold text-on-surface hover:bg-surface-container-high disabled:opacity-50"
+              >
+                Hoàn tác
+              </button>
+            ) : null}
           </div>
         {unresolvedAttempt && !operationalWriteActive && (
           <div role="status" className="absolute right-4 top-full mt-2 flex w-max max-w-[calc(100%-2rem)] flex-wrap items-center gap-3 rounded-lg border border-warning/30 bg-surface-container px-4 py-2.5 text-sm text-on-surface shadow-lg">
@@ -2666,6 +2716,7 @@ function GateAllocationContent() {
       </div>
       {dragOverlay}
       {dialogNode}
+      {noticeNode}
     </div>
   );
 }

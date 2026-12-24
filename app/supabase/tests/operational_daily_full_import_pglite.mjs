@@ -318,7 +318,7 @@ try {
   ).r.snapshot;
 
   await result(
-    `select public.apply_operational_resource_changes_v1($1::uuid, $2::bigint, $3::jsonb)`,
+    `select public.apply_operational_edits_v1($1::uuid, $2::bigint, $3::jsonb, false, false)`,
     [
       id(seq++),
       allocSnapshot.revision,
@@ -452,11 +452,11 @@ try {
     await db.query(`select public.finalize_daily_schedule_import_upload_v2($1::uuid) as r`, [sessionStale.uploadId])
   ).rows[0].r;
 
-  // Change underlying operational data before commit
-  await asAdmin();
-  await db.query(`update public.operational_flight_legs set pax=99 where leg_id=$1`, [survivorDep.leg_id]);
-
-  await asWriter();
+  // A concurrent manual edit makes the already reviewed import stale.
+  await db.query(`select public.apply_operational_edits_v1($1,$2,$3,false,false)`, [
+    id(seq++), allocSnapshot.revision,
+    JSON.stringify([{legId:survivorDep.leg_id,expected:{pax:survivorDep.pax},patch:{pax:99}}]),
+  ]);
   // Commit must reject due to stale scope fingerprint
   await reject(
     () => db.query(

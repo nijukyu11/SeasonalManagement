@@ -20,6 +20,7 @@ import {
   getOperationalDayVietnamIso,
   isOperationalScheduleV1Enabled,
   shiftVietnamIsoDate,
+  shouldInvalidateOperationalWindow,
   subscribeToOperationalChanges,
   type DailyImportLegInputV2,
   type DailyImportStagePayloadV2,
@@ -107,6 +108,7 @@ import {
 import { useSessionScrollRestoration } from '../hooks/useSessionScrollRestoration';
 import { useSessionState } from '../hooks/useSessionState';
 import { useSeasonWorkspaceRefresh } from '../hooks/useSeasonWorkspaceRefresh';
+import { useOperationalChangeNotice } from '@/lib/useOperationalChangeNotice';
 import { formatUiError } from '@/lib/uiDisplayText';
 
 
@@ -298,23 +300,27 @@ function hasDailyLinkInfo(row: DailyScheduleRow): boolean {
     (row.arr != null && row.dep != null && !row.pairKey.startsWith('single:'))
   );
 }
-
 function EditableCell({
   value,
   displayText,
   numeric,
   onCommit,
+  onEditingChange,
 }: {
   value: string;
   displayText?: string;
   numeric?: boolean;
   onCommit: (value: string) => Promise<void>;
+  onEditingChange?: (editing: boolean) => void;
 }) {
   const [draft, setDraft] = useState(value);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [committing, setCommitting] = useState(false);
   const skipNextCommitRef = useRef(false);
+  useEffect(() => {
+    if (!editing) setDraft(value);
+  }, [editing, value]);
 
   const commit = async () => {
     if (skipNextCommitRef.current) {
@@ -343,7 +349,10 @@ function EditableCell({
     return (
       <button
         type="button"
-        onClick={() => setEditing(true)}
+        onClick={() => {
+          setEditing(true);
+          onEditingChange?.(true);
+        }}
         disabled={committing}
         className={`w-full min-w-0 rounded border bg-transparent px-1.5 py-1 text-left text-xs text-on-surface outline-none transition-colors hover:border-outline-variant focus:border-primary focus:bg-surface focus:ring-1 focus:ring-primary disabled:opacity-60 ${
           error ? 'border-error' : 'border-transparent'
@@ -358,9 +367,13 @@ function EditableCell({
     <div className="min-w-0">
       <input
         autoFocus
+        onFocus={() => onEditingChange?.(true)}
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
-        onBlur={() => void commit()}
+        onBlur={() => {
+          void commit();
+          onEditingChange?.(false);
+        }}
         onKeyDown={(event) => {
           if (event.key === 'Enter') {
             event.preventDefault();
@@ -368,6 +381,7 @@ function EditableCell({
           }
           if (event.key === 'Escape') {
             event.preventDefault();
+            skipNextCommitRef.current = true;
             setDraft(value);
             setError(null);
             setEditing(false);
@@ -451,6 +465,10 @@ function DailyScheduleContent() {
     operationalMutatingRef.current = value;
     setOperationalMutatingState(value);
   }, []);
+  const { noticeNode, notifyChange } = useOperationalChangeNotice();
+  const activeEditRecordIdRef = useRef<string | null>(null);
+  const selectedLegIdsRef = useRef<string[]>([]);
+  const recentlyEditedRecordIdsRef = useRef(new Set<string>());
   const pendingRevalidateOnSettleRef = useRef(false);
   const operationalSnapshotRef = useRef<OperationalWindowSnapshot | null>(null);
   const lastStagedV2PayloadRef = useRef<DailyImportStagePayloadV2 | null>(null);
@@ -637,9 +655,13 @@ function DailyScheduleContent() {
       const startDate = fromDateTime.slice(0, 10);
       const endDate = toDateTime.slice(0, 10);
       useOperationalScheduleStore.setState({ startDate, endDate, resourceType: 'schedule' });
-      await useOperationalScheduleStore.getState().loadWindow({ force: true });
+      const [, catalog] = await Promise.all([
+        useOperationalScheduleStore.getState().loadWindow({ force: true }),
+        options.revalidate ? getOperationalSettings({ force: true }) : null,
+      ]);
       const current = useOperationalScheduleStore.getState();
-      if (current.startDate !== startDate || current.endDate !== endDate || current.resourceType !== 'schedule') return null;
+      if (current.loading || current.startDate !== startDate || current.endDate !== endDate || current.resourceType !== 'schedule') return null;
+      if (catalog) setSettings(catalog);
       operationalSnapshotRef.current = current.snapshot;
       setFlightRecords(current.records);
       setModifications(new Map());
@@ -811,38 +833,35 @@ function DailyScheduleContent() {
     if (!isOperationalScheduleV1Enabled() || !isActiveRoute) return;
     const client = getSupabaseClient();
     const sub = subscribeToOperationalChanges(client, {
-      onDateInvalidated: (_dates, event) => {
-        const requestId = event && typeof event === 'object' && typeof event.request_id === 'string'
-          ? event.request_id
-          : undefined;
-        if (requestId && isRecentOperationalMutationRequestId(requestId)) {
-          return;
+      onDateInvalidated: (dates, event) => {
+        const requestId = event && typeof event.request_id === 'string' ? event.request_id : undefined;
+        if (requestId && isRecentOperationalMutationRequestId(requestId)) return;
+        const current = useOperationalScheduleStore.getState();
+        if (!shouldInvalidateOperationalWindow(dates, { startDate: fromDateTime.slice(0, 10), endDate: toDateTime.slice(0, 10) })) return;
+        const legId = typeof event?.target_id === 'string' ? event.target_id : null;
+        if (legId && (legId === activeEditRecordIdRef.current || selectedLegIdsRef.current.includes(legId) || recentlyEditedRecordIdsRef.current.has(legId))) {
+          notifyChange(event);
         }
-        // The mutation revision is global: a write on any date, visible or not, stales the snapshot token.
-        const storeState = useOperationalScheduleStore.getState();
-        if (storeState.mutating || storeState.importing || operationalMutatingRef.current) {
+        if (activeEditRecordIdRef.current || current.mutating || current.importing || current.unresolvedAttempt || operationalMutatingRef.current) {
           pendingRevalidateOnSettleRef.current = true;
           return;
         }
-
         void refreshDailyWindow({ revalidate: true }).catch((error) => setLoadError(error instanceof Error ? error.message : String(error)));
       },
       onReconnect: () => {
-        const storeState = useOperationalScheduleStore.getState();
-        if (storeState.mutating || storeState.importing || operationalMutatingRef.current) {
+        const current = useOperationalScheduleStore.getState();
+        if (current.mutating || current.importing || current.unresolvedAttempt || operationalMutatingRef.current || activeEditRecordIdRef.current) {
           pendingRevalidateOnSettleRef.current = true;
           return;
         }
         void refreshDailyWindow({ revalidate: true }).catch((error) => setLoadError(error instanceof Error ? error.message : String(error)));
       },
     });
-    return () => {
-      sub.unsubscribe();
-    };
-  }, [isActiveRoute, refreshDailyWindow]);
+    return () => sub.unsubscribe();
+  }, [isActiveRoute, notifyChange, refreshDailyWindow, fromDateTime, toDateTime]);
   useEffect(() => {
     if (!isOperationalScheduleV1Enabled() || !isActiveRoute) return;
-    if (operationalMutating || operationalWritePending) return;
+    if (operationalMutating || operationalWritePending || activeEditRecordIdRef.current) return;
     if (pendingRevalidateOnSettleRef.current) {
       pendingRevalidateOnSettleRef.current = false;
       void refreshDailyWindow({ revalidate: true }).catch((error) => setLoadError(error instanceof Error ? error.message : String(error)));
@@ -907,6 +926,7 @@ function DailyScheduleContent() {
   const selectedRecordIds = useMemo(() => {
     return uniqueValues(selectedRows.flatMap((row) => getDailyRowRecordIds(row)));
   }, [selectedRows]);
+  useEffect(() => { selectedLegIdsRef.current = selectedRecordIds; }, [selectedRecordIds]);
   const selectedRowRecords = useMemo(() => {
     const byId = new Map<string, NonNullable<DailyScheduleRow['arr']>>();
     for (const row of selectedRows) {
@@ -990,6 +1010,11 @@ function DailyScheduleContent() {
   };
 
   const handleCellCommit = useCallback(async (recordId: string, field: DailyCellField, value: string) => {
+    recentlyEditedRecordIdsRef.current.add(recordId);
+    if (recentlyEditedRecordIdsRef.current.size > 20) {
+      const oldest = recentlyEditedRecordIdsRef.current.values().next().value;
+      if (oldest) recentlyEditedRecordIdsRef.current.delete(oldest);
+    }
     if (isOperationalScheduleV1Enabled()) {
       const pending = useOperationalScheduleStore.getState();
       if (pending.mutating || pending.importing || pending.unresolvedAttempt) throw new Error('Vui lòng chờ thao tác ghi vận hành hoàn tất.');
@@ -1016,6 +1041,7 @@ function DailyScheduleContent() {
         const patch = buildOperationalLegPatchAndPreimage(record, updates);
         return patch ? [patch] : [];
       });
+      if (patches.length !== mods.length) throw new Error('Không thể lưu đầy đủ các thay đổi. Hãy kiểm tra lại chuyến bay.');
       setOperationalMutating(true);
       try {
         const res = await useOperationalScheduleStore.getState().applyMutations(patches);
@@ -1322,9 +1348,12 @@ function DailyScheduleContent() {
   const handleDeleteSelected = useCallback(async () => {
     if (isOperationalScheduleV1Enabled()) {
       if (selectedRecordIds.length === 0) return;
+      const affectedPartnerIds = flightRecords
+        .filter((record) => selectedRecordIds.includes(record.id) && record.linkedRecordId && !selectedRecordIds.includes(record.linkedRecordId))
+        .map((record) => record.linkedRecordId!);
       const shouldDelete = await showConfirm({
         title: 'Xóa chuyến bay đã chọn',
-        message: `Bạn có chắc chắn muốn xóa ${selectedRecordIds.length} chuyến bay đã chọn?`,
+        message: `Bạn có chắc chắn muốn xóa ${selectedRecordIds.length} chuyến bay đã chọn?${affectedPartnerIds.length ? ` Thao tác cũng sẽ hủy ghép ${affectedPartnerIds.length} chuyến liên quan.` : ''}`,
         tone: 'warning',
         confirmLabel: 'Xóa',
       });
@@ -1445,6 +1474,9 @@ function DailyScheduleContent() {
           .map((id) => flightRecords.find((record) => record.id === id))
           .filter((record): record is FlightRecord => record != null && record.status === 'active');
         const arrivals = selected.filter((record) => record.type === 'A');
+        if (selected.some((record) => record.linkedRecordId || record.linkType)) {
+          throw new Error('Hãy hủy ghép các chuyến đang ghép trước khi tạo cặp mới.');
+        }
         const departures = selected.filter((record) => record.type === 'D');
         if (arrivals.length === 0 || departures.length === 0 || arrivals.length !== departures.length) {
           throw new Error('Ghép cặp yêu cầu số lượng chuyến ĐẾN và ĐI bằng nhau và lớn hơn 0.');
@@ -2130,10 +2162,17 @@ function DailyScheduleContent() {
                             <td key={column.field} className="px-2 py-1.5 whitespace-nowrap align-top">
                               {target ? (
                                 <EditableCell
-                                  key={`${target.recordId}:${target.field}:${editableCellValue(row, column.field)}`}
+                                  key={`${target.recordId}:${target.field}`}
                                   value={editableCellValue(row, column.field)}
                                   displayText={rowValue(row, column.field)}
                                   numeric={column.numeric}
+                                  onEditingChange={(editing) => {
+                                    activeEditRecordIdRef.current = editing ? target.recordId : null;
+                                    if (!editing && pendingRevalidateOnSettleRef.current && !operationalMutatingRef.current) {
+                                      pendingRevalidateOnSettleRef.current = false;
+                                      void refreshDailyWindow({ revalidate: true }).catch((error) => setLoadError(error instanceof Error ? error.message : String(error)));
+                                    }
+                                  }}
                                   onCommit={(value) => handleCellCommit(target.recordId, target.field, value)}
                                 />
                               ) : rowValue(row, column.field)}
@@ -2267,6 +2306,7 @@ function DailyScheduleContent() {
                 ...lastStagedV2PayloadRef.current,
                 confirmedZeroFlightDates: dates,
                 requestId: crypto.randomUUID(),
+
               };
               await stageOperationalImport(payloadWithZero);
             } catch (err) {
@@ -2277,6 +2317,7 @@ function DailyScheduleContent() {
           }}
         />
       )}
+      {noticeNode}
       {dialogNode}
     </div>
   );

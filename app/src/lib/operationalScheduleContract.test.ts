@@ -530,14 +530,13 @@ test('subscribeToOperationalChanges passes dates and event row to callbacks and 
 
   let capturedStatusCallback: ((status: string) => void) | undefined;
   const mockChannel = {
-    on: (_type: string, _filter: unknown, callback: (payload: { new?: Record<string, unknown>; old?: Record<string, unknown> }) => void) => {
-      captured.callback = callback;
-      return {
-        subscribe: (statusCallback?: (status: string) => void) => {
-          capturedStatusCallback = statusCallback;
-          return mockChannel;
-        },
-      };
+    on: (_type: string, filter: { table: string }, callback: (payload: { new?: Record<string, unknown>; old?: Record<string, unknown> }) => void) => {
+      if (filter.table === 'operational_change_events') captured.callback = callback;
+      return mockChannel;
+    },
+    subscribe: (statusCallback?: (status: string) => void) => {
+      capturedStatusCallback = statusCallback;
+      return mockChannel;
     },
   };
 
@@ -587,13 +586,16 @@ test('subscribeToOperationalChanges passes dates and event row to callbacks and 
 
 test('subscribeToOperationalChanges triggers onReconnect on every SUBSCRIBED (initial and subsequent)', () => {
   let capturedStatusCallback: ((status: string) => void) | undefined;
+  let settingsChanged: (() => void) | undefined;
   const mockChannel = {
-    on: () => ({
-      subscribe: (statusCallback?: (status: string) => void) => {
-        capturedStatusCallback = statusCallback;
-        return mockChannel;
-      },
-    }),
+    on: (_type: string, filter: { table: string }, callback: () => void) => {
+      if (filter.table === 'operational_settings') settingsChanged = callback;
+      return mockChannel;
+    },
+    subscribe: (statusCallback?: (status: string) => void) => {
+      capturedStatusCallback = statusCallback;
+      return mockChannel;
+    },
   };
   const mockClient = {
     channel: () => mockChannel,
@@ -626,6 +628,8 @@ test('subscribeToOperationalChanges triggers onReconnect on every SUBSCRIBED (in
   capturedStatusCallback!('SUBSCRIBED');
   assert.deepEqual(statuses, ['SUBSCRIBED', 'CHANNEL_ERROR', 'SUBSCRIBED']);
   assert.equal(reconnectCount, 2, 'Subsequent SUBSCRIBED must trigger onReconnect');
+  settingsChanged!();
+  assert.equal(reconnectCount, 3, 'Completed settings changes revalidate even without a flight date');
 });
 
 test('shouldInvalidateOperationalWindow handles two-client invalidation, loopback and mutation safety', () => {

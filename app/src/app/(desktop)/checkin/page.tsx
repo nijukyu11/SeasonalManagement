@@ -90,9 +90,10 @@ import {
   isOperationalScheduleV1Enabled,
   loadFullOperationalScheduleWindow,
   shiftVietnamIsoDate,
+  shouldInvalidateOperationalWindow,
   subscribeToOperationalChanges,
   type OperationalWindowSnapshot,
-  type OperationalMutationReceipt,
+  type OperationalLegChangeInput,
 } from '@/lib/operationalScheduleContract';
 import {
   useOperationalScheduleStore,
@@ -134,6 +135,7 @@ import {
   withCheckInCommitFailureSource,
   type CheckInCommitSource,
 } from './checkInCommitErrors';
+import { useOperationalChangeNotice } from '@/lib/useOperationalChangeNotice';
 import { shouldRefreshCheckInForWorkspaceChange } from './workspaceRefreshScope';
 
 const DEFAULT_TIMELINE_PIXELS_PER_MINUTE = 1.5;
@@ -665,6 +667,7 @@ interface PendingCheckInCommitRequest {
 
 interface CheckInCommitOptions {
   trackUndo?: boolean;
+  counterIntent?: 'delta' | 'replace';
 }
 
 type CheckInCommitPersistenceResult = {
@@ -679,6 +682,7 @@ interface CheckInUndoEntry {
   id: number;
   description: string;
   mods: FlightModification[];
+  serverChanges?: OperationalLegChangeInput[];
 }
 const CHECKIN_UNDO_STORAGE_KEY = 'checkin:ui-undo-stack:v1';
 
@@ -941,6 +945,7 @@ function CheckInAllocationContent() {
   const isRouteActive = useCachedRouteActivity();
   const { dialogNode, showAlert } = useAppDialog();
   const { notifyExportCompleted } = useExportNotifications();
+  const { noticeNode, notifyChange } = useOperationalChangeNotice();
   const targetSeasonId = searchParams.get('season');
   const requestedRange = readDailyDateRangeQuery(searchParams);
   const defaultRange = requestedRange ?? buildDefaultDailyDateRange(todayIso());
@@ -1005,6 +1010,8 @@ function CheckInAllocationContent() {
   const dragStateRef = useRef<DragState | null>(null);
   const suppressNextPointerClickRef = useRef(false);
   const resizeDragGuardRef = useRef(false);
+  const activeCheckInIdsRef = useRef(selectedGroupIds);
+  useEffect(() => { activeCheckInIdsRef.current = selectedGroupIds; }, [selectedGroupIds]);
   const ganttScrollRef = useRef<HTMLDivElement | null>(null);
   const ganttFullscreenRef = useRef<HTMLElement | null>(null);
   const snapLineAnimationFrameRef = useRef<number | null>(null);
@@ -1636,16 +1643,19 @@ function CheckInAllocationContent() {
     if (!isOperationalScheduleV1Enabled() || !isRouteActive) return;
     const client = getSupabaseClient();
     const sub = subscribeToOperationalChanges(client, {
-      onDateInvalidated: (_dates, event) => {
+      onDateInvalidated: (dates, event) => {
         const requestId = event && typeof event === 'object' && typeof event.request_id === 'string'
           ? event.request_id
           : undefined;
-        if (requestId && isRecentOperationalMutationRequestId(requestId)) {
-          return;
-        }
-        // The mutation revision is global: a write on any date, visible or not, stales the snapshot token.
+        if (requestId && isRecentOperationalMutationRequestId(requestId)) return;
+        const startDate = currentRangeRef.current.fromDateTime.slice(0, 10);
+        const endDate = currentRangeRef.current.toDateTime.slice(0, 10);
+        if (!shouldInvalidateOperationalWindow(dates, { startDate, endDate })) return;
+        const id = event?.target_id;
+        if (typeof id === 'string' && (activeCheckInIdsRef.current.has(id) || dragStateRef.current?.recordId === id ||
+          checkInUndoStackRef.current.at(-1)?.serverChanges?.some(change => change.legId === id))) notifyChange(event);
         const storeState = useOperationalScheduleStore.getState();
-        if (operationalMutatingRef.current || storeState.mutating || storeState.importing) {
+        if (operationalMutatingRef.current || storeState.mutating || storeState.importing || dragStateRef.current || resizeDragGuardRef.current) {
           pendingRevalidateOnSettleRef.current = true;
           return;
         }
@@ -1655,7 +1665,7 @@ function CheckInAllocationContent() {
       },
       onReconnect: () => {
         const storeState = useOperationalScheduleStore.getState();
-        if (operationalMutatingRef.current || storeState.mutating || storeState.importing) {
+        if (operationalMutatingRef.current || storeState.mutating || storeState.importing || dragStateRef.current || resizeDragGuardRef.current) {
           pendingRevalidateOnSettleRef.current = true;
           return;
         }
@@ -1667,18 +1677,18 @@ function CheckInAllocationContent() {
     return () => {
       sub.unsubscribe();
     };
-  }, [isRouteActive, refreshCheckInWindow]);
+  }, [isRouteActive, notifyChange, refreshCheckInWindow]);
 
   useEffect(() => {
     if (!isOperationalScheduleV1Enabled() || !isRouteActive) return;
-    if (operationalMutating || operationalStoreMutating) return;
+    if (operationalMutating || operationalStoreMutating || dragStateRef.current || resizeDragGuardRef.current) return;
     if (pendingRevalidateOnSettleRef.current) {
       pendingRevalidateOnSettleRef.current = false;
       void refreshCheckInWindow({ revalidate: true }).catch((err) => {
         console.error('Error refreshing checkin window after settle', err);
       });
     }
-  }, [isRouteActive, operationalMutating, operationalStoreMutating, refreshCheckInWindow]);
+  }, [isRouteActive, operationalMutating, operationalStoreMutating, refreshCheckInWindow, draggedGroupId, resizeState]);
 
   const allocationResult = useMemo(() => {
     if (!settings) return { view: null, error: null };
@@ -2257,17 +2267,10 @@ function CheckInAllocationContent() {
       const outcome = await useOperationalScheduleStore.getState().retryPendingMutation();
       if (outcome && 'receipt' in outcome && outcome.receipt) {
         if (outcome.receipt.status === 'committed') {
-          if (outcome.receipt.revision) {
-            operationalSnapshotRef.current = {
-              revision: outcome.receipt.revision,
-              token: '',
-            };
-            useOperationalScheduleStore.setState({
-              snapshot: { revision: outcome.receipt.revision, token: '' },
-            });
-          }
-          if (pendingRequestId && pendingCheckInUndoRef.current && pendingCheckInUndoRef.current.requestId === pendingRequestId) {
-            pushCheckInUndoEntry(pendingCheckInUndoRef.current.undoEntry);
+          const pendingUndo = pendingCheckInUndoRef.current;
+          if (pendingRequestId && pendingUndo?.requestId === pendingRequestId) {
+            pendingUndo.undoEntry.serverChanges = outcome.receipt.undoChanges;
+            pushCheckInUndoEntry(pendingUndo.undoEntry);
             pendingCheckInUndoRef.current = null;
           }
         }
@@ -2320,17 +2323,25 @@ function CheckInAllocationContent() {
           if (mod.checkInAllocationMode !== undefined) patchFields.checkInAllocationMode = mod.checkInAllocationMode;
           if (mod.checkInCounterWindows !== undefined) patchFields.checkInCounterWindows = mod.checkInCounterWindows;
           if (mod.bhs !== undefined) patchFields.bhs = mod.bhs;
-          return buildOperationalLegPatchAndPreimage(rec, patchFields);
+          const change = buildOperationalLegPatchAndPreimage(rec, patchFields);
+          if (change && options.counterIntent === 'delta') {
+            change.counterIntent = 'delta';
+            // Gesture builders also return unchanged shared times and mode.
+            for (const field of Object.keys(change.patch)) {
+              if (JSON.stringify(change.patch[field]) === JSON.stringify(change.expected[field])) {
+                delete change.patch[field];
+                delete change.expected[field];
+              }
+            }
+            if (!Object.keys(change.patch).length) return null;
+          }
+          return change;
         })
         .filter((p): p is NonNullable<typeof p> => p !== null);
 
-      if (mods.length > 1 && patches.length !== mods.length) {
-        throw new Error('Có chuyến bay không còn trong phạm vi hiển thị. Không thể cập nhật cả nhóm.');
-      }
-      if (patches.length === 0) {
-        if (options.trackUndo === false) {
-          throw new Error('Không thể hoàn tác: chuyến bay mục tiêu không nằm trong phạm vi hiển thị hiện tại.');
-        }
+      if (patches.length !== mods.length) {
+        void showAlert({ title: 'Không thể lưu phân bổ quầy', message: 'Không tìm thấy chuyến hoặc thay đổi hợp lệ. Hãy kiểm tra lại lịch trước khi phân bổ.', tone: 'warning' });
+        void refreshCheckInWindow({ revalidate: true }).catch(err => console.error('Check-in refresh failed', err));
         return;
       }
 
@@ -2403,16 +2414,8 @@ function CheckInAllocationContent() {
         }
 
         pendingCheckInUndoRef.current = null;
-        if (receipt.revision) {
-          operationalSnapshotRef.current = {
-            revision: receipt.revision,
-            token: operationalSnapshotRef.current?.token ?? '',
-          };
-          useOperationalScheduleStore.setState({
-            snapshot: { revision: receipt.revision, token: '' },
-          });
-        }
         if (undoEntry) {
+          undoEntry.serverChanges = receipt.undoChanges;
           pushCheckInUndoEntry(undoEntry);
         }
 
@@ -2470,13 +2473,20 @@ function CheckInAllocationContent() {
     persistCheckInUndoStack(checkInUndoStackRef.current);
     if (!entry) return;
     try {
-      await commitCheckInModificationBatch(entry.mods, `Undo ${entry.description}`, { trackUndo: false });
+      if (isOperationalScheduleV1Enabled()) {
+        if (!entry.serverChanges?.length) throw new Error('Không thể hoàn tác: máy chủ không cung cấp dữ liệu hoàn tác chính xác.');
+        const undoResult = await useOperationalScheduleStore.getState().applyMutations(entry.serverChanges);
+        if (undoResult.receipt.status !== 'committed') throw new Error(undoResult.receipt.message || `Thao tác ${undoResult.receipt.status}`);
+        await refreshCheckInWindow({ revalidate: true });
+      } else {
+        await commitCheckInModificationBatch(entry.mods, `Undo ${entry.description}`, { trackUndo: false });
+      }
     } catch (err) {
       checkInUndoStackRef.current.push(entry);
       persistCheckInUndoStack(checkInUndoStackRef.current);
       void showAlert({ title: 'Hoàn tác thất bại', message: formatUiError(err), tone: 'error' });
     }
-  }, [commitCheckInModificationBatch, isWriteInProgress, showAlert]);
+  }, [commitCheckInModificationBatch, isWriteInProgress, refreshCheckInWindow, showAlert]);
 
   const setActiveDropRowIndexIfChanged = useCallback((rowIndex: number | null) => {
     setActiveDropRowIndex((current) => current === rowIndex ? current : rowIndex);
@@ -2806,7 +2816,7 @@ function CheckInAllocationContent() {
         return mod;
       });
       const label = drag.selection ? ids.length + ' chuyến' : drag.flightNumber;
-      await commitCheckInModificationBatch(mods, 'Đã di chuyển phân bổ quầy của ' + label);
+      await commitCheckInModificationBatch(mods, 'Đã di chuyển phân bổ quầy của ' + label, { counterIntent: 'delta' });
       if (warnings.size) void showAlert({ title: 'Lưu ý loại quầy', message: Array.from(warnings).join('\n'), tone: 'warning' });
     } catch (err) {
       void showAlert({ title: 'Di chuyển thất bại', message: formatUiError(err), tone: 'error' });
@@ -2838,7 +2848,7 @@ function CheckInAllocationContent() {
         resources: view.resourceRows,
         settings,
       });
-      await commitOneModification(mod, `Đã kéo chỉnh thời gian phân bổ của ${formatCheckInFlightLabel(record)}`);
+      await commitOneModification(mod, `Đã kéo chỉnh thời gian phân bổ của ${formatCheckInFlightLabel(record)}`, { counterIntent: 'delta' });
     } catch (err) {
       void showAlert({ title: 'Kéo chỉnh thất bại', message: formatUiError(err), tone: 'error' });
     }
@@ -3221,7 +3231,7 @@ function CheckInAllocationContent() {
         records: flightRecords,
         modifications: latestCheckInModificationsRef.current,
       });
-      await commitOneModification(mod, `Đã thêm quầy cho ${formatCheckInFlightLabel(record)}`);
+      await commitOneModification(mod, `Đã thêm quầy cho ${formatCheckInFlightLabel(record)}`, { counterIntent: 'delta' });
       const typeWarning = describeCounterTypeWarnings(mod, view.resourceRows);
       if (typeWarning) void showAlert({ title: 'Lưu ý loại quầy', message: typeWarning, tone: 'warning' });
     } catch (err) {
@@ -3241,7 +3251,7 @@ function CheckInAllocationContent() {
         resources: view.resourceRows,
         settings,
       });
-      await commitOneModification(mod, `Đã bớt quầy khỏi ${formatCheckInFlightLabel(record)}`);
+      await commitOneModification(mod, `Đã bớt quầy khỏi ${formatCheckInFlightLabel(record)}`, { counterIntent: 'delta' });
     } catch (err) {
       void showAlert({ title: 'Bớt quầy thất bại', message: formatUiError(err), tone: 'error' });
     }
@@ -3275,7 +3285,7 @@ function CheckInAllocationContent() {
         resources: view.resourceRows,
         settings,
       });
-      await commitOneModification(mod, `Đã ghi đè thời gian phân bổ của ${formatCheckInFlightLabel(record)}`);
+      await commitOneModification(mod, `Đã ghi đè thời gian phân bổ của ${formatCheckInFlightLabel(record)}`, { counterIntent: 'delta' });
       setOverrideDraft(null);
     } catch (err) {
       void showAlert({ title: 'Ghi đè thời gian thất bại', message: formatUiError(err), tone: 'error' });
@@ -4303,6 +4313,7 @@ function CheckInAllocationContent() {
         </main>
       </div>
 
+      {noticeNode}
       {dialogNode}
     </div>
   );

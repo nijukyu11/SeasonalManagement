@@ -41,7 +41,7 @@ import type {
 import type { DailyImportCommittedResultV1, DailyImportStagePayloadV1, DailyImportStageResultV1 } from './dailyImportRpcContract';
 import type {
   OperationalWindowResult,
-  OperationalLegChangeInput,
+  OperationalEditRequest,
   OperationalMutationReceipt,
   DailyImportStagePayloadV2,
   DailyImportStageResultV2,
@@ -374,16 +374,7 @@ export interface RemoteStore {
     afterLegId?: string | null;
     expectedSnapshot?: string | null;
   }): Promise<OperationalWindowResult>;
-  applyOperationalResourceChangesV1?(input: {
-    requestId: string;
-    expectedRevision: string | number;
-    changes: OperationalLegChangeInput[];
-  }): Promise<OperationalMutationReceipt>;
-  applyOperationalFlightScheduleChangesV1?(input: {
-    requestId: string;
-    expectedRevision: string | number;
-    changes: OperationalLegChangeInput[];
-  }): Promise<OperationalMutationReceipt>;
+  applyOperationalEditsV1?(input: OperationalEditRequest): Promise<OperationalMutationReceipt>;
   createOperationalFlightLegsV1?(input: {
     requestId: string;
     expectedRevision: string | number;
@@ -1236,41 +1227,18 @@ export function getOperationalScheduleAllocationWindowV1(
   });
 }
 
-export function applyOperationalResourceChangesV1(
-  input: {
-    requestId: string;
-    expectedRevision: string | number;
-    changes: OperationalLegChangeInput[];
-  },
+export function applyOperationalEditsV1(
+  input: OperationalEditRequest,
   options: OperatorSessionRemoteOptions = { operatorSessionEpoch: getOperatorSessionEpoch() },
 ): Promise<OperationalMutationReceipt> {
   return runOperatorSessionResourceOperation({
     operatorSessionEpoch: options.operatorSessionEpoch,
     acquire: getRemoteStore,
     execute: (store) => {
-      if (!store.applyOperationalResourceChangesV1) {
-        throw new Error('applyOperationalResourceChangesV1 is unavailable in current store');
+      if (!store.applyOperationalEditsV1) {
+        throw new Error('applyOperationalEditsV1 is unavailable in current store');
       }
-      return store.applyOperationalResourceChangesV1(input);
-    },
-  });
-}
-export function applyOperationalFlightScheduleChangesV1(
-  input: {
-    requestId: string;
-    expectedRevision: string | number;
-    changes: OperationalLegChangeInput[];
-  },
-  options: OperatorSessionRemoteOptions = { operatorSessionEpoch: getOperatorSessionEpoch() },
-): Promise<OperationalMutationReceipt> {
-  return runOperatorSessionResourceOperation({
-    operatorSessionEpoch: options.operatorSessionEpoch,
-    acquire: getRemoteStore,
-    execute: (store) => {
-      if (!store.applyOperationalFlightScheduleChangesV1) {
-        throw new Error('applyOperationalFlightScheduleChangesV1 is unavailable in current store');
-      }
-      return store.applyOperationalFlightScheduleChangesV1(input);
+      return store.applyOperationalEditsV1(input);
     },
   });
 }
