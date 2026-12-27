@@ -331,11 +331,12 @@ export async function loadFullOperationalScheduleWindow(input: {
 
   let cursor: OperationalWindowCursor | null = null;
   let hasMore = true;
-  let attempts = 0;
+  // Page count grows with the date range, so only requests that make no progress
+  // (snapshot restarts, repeated cursor) count toward maxAttempts.
+  let stalledAttempts = 0;
 
   while (hasMore) {
-    attempts += 1;
-    if (attempts > maxAttempts) {
+    if (stalledAttempts >= maxAttempts) {
       throw new Error(
         `Exceeded maximum pagination attempts (${maxAttempts}) while loading operational schedule window for ${startDate} to ${endDate}`,
       );
@@ -353,6 +354,7 @@ export async function loadFullOperationalScheduleWindow(input: {
     });
 
     if (res.status === 'snapshot_changed') {
+      stalledAttempts += 1;
       legMap.clear();
       counterMap.clear();
       windowMap.clear();
@@ -405,7 +407,16 @@ export async function loadFullOperationalScheduleWindow(input: {
     }
 
     hasMore = Boolean(res.page?.hasMore && res.page?.nextCursor);
-    cursor = res.page?.nextCursor ?? null;
+    const nextCursor: OperationalWindowCursor | null = res.page?.nextCursor ?? null;
+    if (
+      cursor && nextCursor
+      && cursor.legId === nextCursor.legId
+      && cursor.operationalDate === nextCursor.operationalDate
+      && cursor.scheduledTime === nextCursor.scheduledTime
+    ) {
+      stalledAttempts += 1;
+    }
+    cursor = nextCursor;
     if (!cursor) break;
   }
 

@@ -343,7 +343,6 @@ export const useOperationalScheduleStore = create<OperationalScheduleWindowState
         startDate: state.startDate,
         endDate: state.endDate,
         resourceType: state.resourceType,
-        pageSize: 500,
         fetchWindowFn: (params) => getOperationalScheduleAllocationWindowV1(params),
       });
 

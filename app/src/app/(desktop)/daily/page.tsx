@@ -2063,7 +2063,7 @@ function DailyScheduleContent() {
             ) : loadError ? (
               <div className="flex h-full min-h-[320px] flex-col items-center justify-center gap-3 p-6 text-center">
                 <div className="font-body-sm text-body-sm font-semibold text-error">Không thể tải Lịch ngày</div>
-                <div className="max-w-xl font-body-sm text-body-sm text-on-surface-variant">{loadError}</div>
+                <div className="max-w-[36rem] font-body-sm text-body-sm text-on-surface-variant">{loadError}</div>
                 {syncSeasonId && (
                   <FetchServerUpdatesButton
                     fetching={fetchingServerData}

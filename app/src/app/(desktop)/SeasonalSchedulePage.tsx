@@ -3311,7 +3311,7 @@ export default function HomePage() {
             ) : loadError ? (
               <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 p-8 text-center">
                 <div className="font-title-sm text-title-sm text-error">Không thể tải dữ liệu lịch bay</div>
-                <div className="max-w-xl font-body-sm text-body-sm text-on-surface-variant">{loadError}</div>
+                <div className="max-w-[36rem] font-body-sm text-body-sm text-on-surface-variant">{loadError}</div>
                 {activeSeason && (
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <FetchServerUpdatesButton

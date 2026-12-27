@@ -346,6 +346,31 @@ test('loadFullOperationalScheduleWindow throws when maxAttempts exceeded instead
   );
 });
 
+test('loadFullOperationalScheduleWindow loads ranges spanning more pages than maxAttempts', async () => {
+  let page = 0;
+  const res = await loadFullOperationalScheduleWindow({
+    startDate: '2026-01-01',
+    endDate: '2026-12-26',
+    maxAttempts: 3,
+    fetchWindowFn: async (): Promise<OperationalWindowResult> => {
+      page += 1;
+      const hasMore = page < 10;
+      return {
+        status: 'ok',
+        snapshot: { revision: '1', token: 'tok_1' },
+        legs: [],
+        page: {
+          returnedCount: 1,
+          hasMore,
+          nextCursor: hasMore ? { operationalDate: '2026-01-01', scheduledTime: '10:00:00', legId: `LEG_${page}` } : null,
+        },
+      };
+    },
+  });
+  assert.equal(page, 10);
+  assert.equal(res.snapshot.token, 'tok_1');
+});
+
 test('getOperationalDayVietnamIso respects 05:00 HCM boundary', () => {
   // 2026-09-28T21:30:00Z is 04:30:00 on 2026-09-29 in Asia/Ho_Chi_Minh (UTC+7) -> belongs to 2026-09-28
   const earlyMorning = new Date('2026-09-28T21:30:00Z');

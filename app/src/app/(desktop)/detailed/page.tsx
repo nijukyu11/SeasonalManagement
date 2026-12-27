@@ -2042,7 +2042,7 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
   if (loadError) {
     return (
       <div className="flex h-dvh items-center justify-center bg-surface p-6">
-        <div className="max-w-xl rounded-lg border border-error/30 bg-surface-container-lowest p-6 text-center shadow-sm">
+        <div className="max-w-[36rem] rounded-lg border border-error/30 bg-surface-container-lowest p-6 text-center shadow-sm">
           <div className="font-title-sm text-title-sm text-error">Không thể tải lịch chi tiết</div>
           <div className="mt-2 font-body-sm text-body-sm text-on-surface-variant">{loadError}</div>
           {syncSeasonId && (

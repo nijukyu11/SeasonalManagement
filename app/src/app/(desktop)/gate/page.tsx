@@ -2425,7 +2425,7 @@ function GateAllocationContent() {
                 ) : loadError ? (
                   <div className="flex h-full min-h-[320px] flex-col items-center justify-center gap-3 p-6 text-center">
                     <div className="text-sm font-semibold text-error">Không thể tải dữ liệu phân bổ cửa</div>
-                    <div className="max-w-xl text-sm text-on-surface-variant">{loadError}</div>
+                    <div className="max-w-[36rem] text-sm text-on-surface-variant">{loadError}</div>
                     {syncSeasonId && (
                       <FetchServerUpdatesButton
                         fetching={fetchingServerData}
