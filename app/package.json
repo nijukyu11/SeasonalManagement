@@ -1,6 +1,6 @@
 {
   "name": "app",
-  "version": "0.1.49",
+  "version": "0.1.50",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,6 +11,7 @@
     "test:dashboard-contract": "node --experimental-strip-types --test src/lib/operationalDashboardAnalysis.test.ts && node --test scripts/dashboard-reporting-behavioral.cjs",
     "test:checkin-behavioral": "node --test scripts/checkin-workspace-refresh-behavioral.cjs",
     "test:traffic-report-contract": "node --experimental-strip-types --test src/lib/trafficReportContract.test.ts src/lib/trafficReportV2Contract.test.ts src/lib/trafficReportDataAdapter.test.ts src/lib/annualPassengerKpiContract.test.ts && node --experimental-strip-types --test \"src/app/(public-report)/reports/traffic/TrafficReportPresentation.source.test.ts\" \"src/app/(public-report)/reports/traffic/dashboard/AnnualPassengerKpiDashboard.source.test.ts\" && node --experimental-strip-types --test src/lib/trafficReportOperationalHours.test.ts && node supabase/tests/public_traffic_report_v1_pglite.mjs && node scripts/traffic-report-edge-contract.test.mjs && node scripts/traffic-report-isolation-test.mjs && node --test scripts/dashboard-runner-contract.test.mjs",
+    "test:dashboard-forecast-window-15d": "node supabase/tests/dashboard_forecast_window_15d_pglite.mjs",
     "test:canonical-acceleration": "node supabase/tests/canonical_flight_legs_acceleration_pglite.mjs",
     "test:traffic-pivot-improvements": "node --experimental-strip-types scripts/test-traffic-pivot-improvements.mjs",
     "test:rules": "node scripts/rule-regression-tests.cjs && npm run test:checkin-behavioral",

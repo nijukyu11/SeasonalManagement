@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch seasonal Teams queue independently of delivery
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=seasonal-publish-teams-monitor
+LoadCredential=health.conf:/etc/seasonal-publish-teams/health.conf
+LoadCredential=ops.conf:/etc/seasonal-publish-teams/ops.conf
+ExecStart=/usr/bin/python3 /opt/seasonal-publish-teams/monitor.py

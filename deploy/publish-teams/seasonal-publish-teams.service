@@ -1,0 +1,9 @@
+[Unit]
+Description=Deliver a seasonal publish notification to Teams
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=curl.conf:/etc/seasonal-publish-teams/curl.conf
+ExecStart=/usr/bin/curl --fail --silent --show-error --max-time 45 --request POST --config %d/curl.conf

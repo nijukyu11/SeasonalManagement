@@ -7839,7 +7839,7 @@ async function run() {
   ];
   const firstScope = openDetailedRowScope('W26', new Set(['arrival']), scopeLegs);
   require('node:assert/strict').deepEqual(readDetailedRowScope(firstScope.token), {
-    seasonId: 'W26', recordIds: ['arrival', 'departure'], dateFrom: '2026-11-01', dateTo: '2026-11-02',
+    seasonId: 'W26', recordIds: ['arrival', 'departure'], dateFrom: '2026-11-01', dateTo: '2026-11-01',
   });
   const nextScope = openDetailedRowScope('W26', new Set(['other']), scopeLegs);
   require('node:assert/strict').deepEqual(readDetailedRowScope(nextScope.token).recordIds, ['other']);

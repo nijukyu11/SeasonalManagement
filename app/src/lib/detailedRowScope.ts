@@ -16,19 +16,20 @@ export function openDetailedRowScope(seasonId: string, rowIds: Set<string>, legs
   const byId = new Map(legs.map(leg => [leg.id, leg]));
   const ids = new Set<string>();
   let dateFrom = '', dateTo = '';
-  const include = (leg: FlightLeg) => {
+  const include = (leg: FlightLeg, updateBounds: boolean) => {
     ids.add(leg.id);
+    if (!updateBounds) return;
     if (!dateFrom || leg.date < dateFrom) dateFrom = leg.date;
     if (leg.date > dateTo) dateTo = leg.date;
   };
   for (const id of rowIds) {
     const leg = byId.get(id);
     if (!leg) return null;
-    include(leg);
+    include(leg, true);
     if (leg.linkedRecordId) {
       const partner = byId.get(leg.linkedRecordId);
       if (!partner || partner.linkedRecordId !== id) return null;
-      include(partner);
+      include(partner, false);
     }
   }
   if (!ids.size || !dateFrom || !seasonId) return null;

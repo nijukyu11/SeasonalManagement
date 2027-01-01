@@ -17,3 +17,8 @@ entrypoint = "./functions/schedule-telegram-notify/index.ts"
 # Specifies static files to be bundled with the function. Supports glob patterns.
 # For example, if you want to serve static HTML pages in your function:
 # static_files = [ "./functions/schedule-telegram-notify/*.html" ]
+
+[functions.publish-teams-notify]
+enabled = true
+verify_jwt = true
+entrypoint = "./functions/publish-teams-notify/index.ts"

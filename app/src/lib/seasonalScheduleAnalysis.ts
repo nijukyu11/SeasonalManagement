@@ -7,19 +7,18 @@ type Leg = {
   before: State | null; after: State | null; offset: number;
   shift: number | null; opsShift: number | null; linkChanged: boolean;
 };
+import { distance, labels, minuteShift, signed } from '../../supabase/functions/_shared/seasonalCalendar.ts';
+
 export type ScheduleGroup = {
   kind: 'added' | 'removed' | 'modified' | 'unchanged';
   legs: Leg[]; dates: string[];
 };
 type Filters = { changeType: string; field: string; search: string; dateFrom: string; dateTo: string };
-const labels = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
 function weekdays(days: string[]) {
   const mask = computeDaysOfWeek(days);
   return labels.filter((_, i) => mask[i]);
 }
 const span = (days: string[]) => `${date(days[0])} – ${date(days[days.length - 1])}`;
-const distance = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 86400000;
-const signed = (n: number) => n > 0 ? `+${n}` : String(n);
 
 function periods(dates: string[]) {
   const days = [...new Set(dates)].sort();
@@ -88,8 +87,7 @@ function describe(l: Leg) {
     for (const c of changes) {
       let delta = '';
       if (c.key === 'schedule') {
-        const minutes = (v: string) => Number(v.slice(0, 2)) * 60 + Number(v.slice(3, 5));
-        const diff = minutes(c.afterFormatted) - minutes(c.beforeFormatted) + (l.shift ?? 0) * 1440;
+        const diff = minuteShift(c.beforeFormatted, c.afterFormatted, l.shift ?? 0);
         if (diff && Number.isFinite(diff)) delta = ` (${signed(diff)} phút)`;
       }
       details.push(`${c.key === 'schedule' ? time : c.label} ${c.beforeFormatted} → ${c.afterFormatted}${delta}`);

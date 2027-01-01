@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { getSeasons, applySeasonalDraftChangesV1 } from '@/lib/remoteStore';
 import { getDetailedScopedRecords } from '@/lib/detailedScopedRecords';
-import { readDetailedRowScope, extendDetailedRowScope } from '@/lib/detailedRowScope';
+import { openDetailedRowScope, readDetailedRowScope, extendDetailedRowScope } from '@/lib/detailedRowScope';
 import { useSeasonWorkspaceRefresh } from '../hooks/useSeasonWorkspaceRefresh';
 import { buildSeasonDisplayLabel } from '@/lib/importSeasonRules';
 import {
@@ -27,7 +27,7 @@ import {
   mergeCalendarDateSelections,
   countHistoryEntryLegs,
   formatLinkedFlightTime,
-  filterDetailedLegsForView,
+  filterDetailedLegs,
   revertFlightRecordHistoryList,
   revertModificationHistoryMap,
   type OvernightCompanionState,
@@ -429,7 +429,7 @@ function DetailedScheduleContent() {
     const baseAllLegs = flightRecordsToLegs(nextRecords);
     const finalAllLegs = applyModificationsToFlightLegs(baseAllLegs, nextMods);
     setAllLegs(finalAllLegs);
-    const finalLegs = finalAllLegs;
+    const finalLegs = filterDetailedLegs(finalAllLegs, targetArrFlight, targetDepFlight);
     setLegs(finalLegs);
     const companionMap = buildOvernightCompanionMap(finalLegs, finalAllLegs);
     const visibleStart = fromDate || targetDateFrom || null;
@@ -495,8 +495,17 @@ function DetailedScheduleContent() {
       if (readDetailedRowScope(detailedScopeToken) !== scope) return false;
       if (resetRowDates) {
         let start = '', end = '';
-        for (const record of scoped.records) {
-          if (record.status === 'deleted' || record.action === 'deleted' || !record.date) continue;
+        const activeRecords = scoped.records.filter(
+          (record) => record.status !== 'deleted' && record.action !== 'deleted' && Boolean(record.date)
+        );
+        const scopedDateRecords = (targetArrFlight || targetDepFlight)
+          ? activeRecords.filter((record) =>
+              (targetArrFlight && record.type === 'A' && record.flightNumber === targetArrFlight) ||
+              (targetDepFlight && record.type === 'D' && record.flightNumber === targetDepFlight)
+            )
+          : activeRecords;
+        const boundRecords = scopedDateRecords.length > 0 ? scopedDateRecords : activeRecords;
+        for (const record of boundRecords) {
           if (!start || record.date < start) start = record.date;
           if (record.date > end) end = record.date;
         }
@@ -531,7 +540,7 @@ function DetailedScheduleContent() {
       }));
       return false;
     }
-  }, [detailedScopeToken, publishDetailedWorkspaceChange, refreshDetailedState, setCurrentMods, setDraftSaveState, setFlightRecords, setSyncSummary]);
+  }, [detailedScopeToken, publishDetailedWorkspaceChange, refreshDetailedState, setCurrentMods, setDraftSaveState, setFlightRecords, setSyncSummary, targetArrFlight, targetDepFlight]);
 
   const handleRetryDraftSave = useCallback(async () => {
     if (!season) return;
@@ -1671,6 +1680,52 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
     router.push('/seasonal');
   };
 
+  const handleSwitchToLinkedFlight = useCallback(() => {
+    if (!season || !linkedLeg) return;
+    if (isSeasonalPlanningV1Enabled() && (draftSaveState.status === 'saving' || draftSaveState.hasUnconfirmedChanges || Boolean(canonicalReloadError))) {
+      void showAlert({
+        title: 'Chưa thể chuyển chuyến bay',
+        message: draftSaveState.status === 'saving'
+          ? 'Đang lưu bản nháp, vui lòng đợi hoàn tất trước khi chuyển.'
+          : canonicalReloadError
+          ? 'Đang có lỗi nạp lại dữ liệu bản nháp sau khi lưu. Vui lòng thử lại trước khi chuyển.'
+          : 'Có thay đổi chưa được xác nhận bởi máy chủ. Vui lòng thử lại lưu nháp trước khi chuyển.',
+        tone: 'warning',
+      });
+      return;
+    }
+    if (!isSeasonalPlanningV1Enabled() && hasDraftChanges) {
+      void showAlert({
+        title: 'Chưa thể chuyển chuyến bay',
+        message: 'Vui lòng lưu hoặc hủy các thay đổi nháp trước khi chuyển sang chuyến đối ứng.',
+        tone: 'warning',
+      });
+      return;
+    }
+    const counterpartIds = new Set(
+      allLegs
+        .filter((leg) => leg.type === linkedLeg.type && leg.flightNumber === linkedLeg.flightNumber)
+        .map((leg) => leg.id)
+    );
+    const nextScope = openDetailedRowScope(season.id, counterpartIds, allLegs);
+    if (!nextScope) {
+      void showAlert({
+        title: 'Không thể mở chuyến đối ứng',
+        message: 'Không tìm thấy đủ dữ liệu liên kết cho chuyến đối ứng. Vui lòng tải lại dữ liệu.',
+        tone: 'warning',
+      });
+      return;
+    }
+    const params = new URLSearchParams();
+    params.set('season', season.id);
+    if (linkedLeg.type === 'A') params.set('arrFlight', linkedLeg.flightNumber);
+    else params.set('depFlight', linkedLeg.flightNumber);
+    params.set('scope', nextScope.token);
+    params.set('dateFrom', nextScope.dateFrom);
+    params.set('dateTo', nextScope.dateTo);
+    router.push(`/detailed?${params.toString()}`);
+  }, [allLegs, canonicalReloadError, draftSaveState.hasUnconfirmedChanges, draftSaveState.status, hasDraftChanges, linkedLeg, router, season, showAlert]);
+
   const handleShowKeyboardShortcuts = () => {
     void showAlert({
       title: 'Phím tắt bàn phím',
@@ -2434,6 +2489,15 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
                            <span className="text-on-surface-variant">{linkedLeg.route}</span>
                            <span className="font-data-tabular text-on-surface">{formatLinkedFlightTime(linkedLeg.schedule, singleSelectedLeg.linkType, linkedLeg.type)}</span>
                         </div>
+                        <button
+                          type="button"
+                          onClick={handleSwitchToLinkedFlight}
+                          disabled={isMutationInProgress}
+                          className="mt-3 w-full border border-outline-variant bg-surface text-primary font-label-caps text-label-caps py-1.5 px-2.5 rounded hover:bg-primary/5 transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">open_in_new</span>
+                          Mở chi tiết {linkedLeg.flightNumber}
+                        </button>
                       </div>
                     </div>
                   )}
@@ -2616,11 +2680,18 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
                           const isArr = leg.type === 'A';
                           const companionKey = `${dateStr}_${leg.id}`;
                           const companion = overnightCompanions.get(companionKey);
+                          const isLinked = Boolean(leg.linkType || leg.linkedRecordId || companion);
                           return (
                             <div
                               key={leg.id}
-                              className="flex flex-col gap-0.5"
                               onMouseDown={(e) => e.stopPropagation()}
+                              className={`overflow-hidden rounded border ${!isLinked ? 'border-dashed' : 'border-solid'} ${
+                                isArr
+                                  ? 'border-blue-300 dark:border-blue-800'
+                                  : 'border-emerald-300 dark:border-emerald-800'
+                              } ${
+                                isSelected ? 'ring-2 ring-primary ring-offset-1 dark:ring-offset-slate-900' : ''
+                              }`}
                             >
                               <div
                                 draggable={!isMutationBlocked}
@@ -2643,12 +2714,10 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
                                     setSweepSelectedDates([leg.date]);
                                   }
                                 }}
-                                className={`cursor-pointer text-left px-2 py-1.5 rounded text-xs font-data-tabular border ${!leg.linkId ? 'border-dashed' : 'border-solid'} ${
-                                  isArr 
-                                    ? 'bg-blue-50 text-blue-900 border-blue-200 hover:bg-blue-100 dark:bg-blue-900/30 dark:text-blue-200 dark:border-blue-800' 
-                                    : 'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:text-emerald-200 dark:border-emerald-800'
-                                } ${
-                                  isSelected ? 'ring-2 ring-primary ring-offset-1 dark:ring-offset-slate-900' : ''
+                                className={`cursor-pointer text-left px-2 py-1.5 text-xs font-data-tabular ${
+                                  isArr
+                                    ? 'bg-blue-50 text-blue-900 hover:bg-blue-100 dark:bg-blue-900/30 dark:text-blue-200'
+                                    : 'bg-emerald-50 text-emerald-900 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:text-emerald-200'
                                 }`}
                               >
                                 <div className="flex justify-between items-center">
@@ -2661,31 +2730,19 @@ function LinkCandidateItem({ candidate, onApply }: LinkCandidateItemProps) {
                                 </div>
                               </div>
                               {companion && (
-                                <div className={`text-left px-2 py-1 rounded text-[10px] font-data-tabular border border-dashed opacity-75 ${
-                                  companion.type === 'A'
-                                    ? 'bg-blue-50/70 text-blue-800 border-blue-300'
-                                    : 'bg-emerald-50/70 text-emerald-800 border-emerald-300'
-                                }`}>
+                                <div
+                                  className={`pointer-events-none select-none text-left px-2 py-1 text-[10px] font-data-tabular border-t ${
+                                    companion.type === 'A'
+                                      ? 'bg-blue-50/60 text-blue-800 border-blue-200/80 dark:bg-blue-950/30 dark:text-blue-200 dark:border-blue-800/70'
+                                      : 'bg-emerald-50/60 text-emerald-800 border-emerald-200/80 dark:bg-emerald-950/30 dark:text-emerald-200 dark:border-emerald-800/70'
+                                  }`}
+                                >
                                   <div className="flex justify-between items-center">
-                                    <span className="font-semibold">{companion.schedule}</span>
-                                    <span className="opacity-70 truncate ml-1">{companion.flightNumber}</span>
+                                    <span className="font-semibold">
+                                      {companion.type === 'D' ? '↳' : '↰'} {companion.schedule}
+                                    </span>
+                                    <span className="opacity-75 truncate ml-1">{companion.flightNumber}</span>
                                   </div>
-                                  {(() => {
-                                    const visibleStart = fromDate || targetDateFrom || null;
-                                    const visibleEnd = toDate || targetDateTo || null;
-                                    const isOutside = Boolean(
-                                      (visibleStart && companion.date < visibleStart) ||
-                                      (visibleEnd && companion.date > visibleEnd)
-                                    );
-                                    if (isOutside || companion.date !== dateStr) {
-                                      return (
-                                        <div className="text-[9px] text-amber-700 dark:text-amber-300 mt-0.5 font-medium">
-                                          {isOutside ? `Ngoài phạm vi hiển thị (${companion.date})` : companion.date}
-                                        </div>
-                                      );
-                                    }
-                                    return null;
-                                  })()}
                                 </div>
                               )}
                             </div>
